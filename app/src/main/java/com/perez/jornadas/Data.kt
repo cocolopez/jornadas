@@ -19,7 +19,7 @@ data class Person(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val dailyPay: Double = 0.0,       // lo que te pagan por día
-    val dailyExpenses: Double = 0.0,  // (sin uso: el viático ahora es un total por día)
+    val dailyExpenses: Double = 0.0,  // (sin uso)
     val weekdayPays: String = ""      // pago por día de la semana, lun..dom separados por coma; vacío = pago base
 )
 
@@ -43,10 +43,31 @@ data class Workday(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val personId: Long,
     val date: Long,            // LocalDate.toEpochDay()
-    val pay: Double,
-    val expenses: Double,
+    val pay: Double,           // monto del día (PRECIO)
+    val expenses: Double,      // (sin uso: los viáticos están en la tabla expense)
     val note: String = ""
 )
+
+/** Un viático de una persona en un día, con su concepto (Colectivo, Uber, Remis...). Puede haber varios por día. */
+@Entity(
+    tableName = "expense",
+    indices = [Index(value = ["personId"]), Index(value = ["date"])],
+    foreignKeys = [ForeignKey(
+        entity = Person::class, parentColumns = ["id"],
+        childColumns = ["personId"], onDelete = ForeignKey.CASCADE
+    )]
+)
+data class Expense(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val personId: Long,
+    val date: Long,
+    val concept: String,
+    val amount: Double
+)
+
+/** Tipo de viático con su monto habitual (se carga solo al agregarlo a un día). */
+@Entity(tableName = "expense_concept")
+data class ExpenseConcept(@PrimaryKey val name: String, val defaultAmount: Double = 0.0)
 
 /** Día con pago especial (por ejemplo Navidad ×2). year = 0 significa "todos los años". */
 @Entity(tableName = "special_day")
@@ -60,10 +81,6 @@ data class SpecialDay(
 )
 fun SpecialDay.matches(d: LocalDate): Boolean = d.monthValue == month && d.dayOfMonth == day && (year == 0 || d.year == year)
 
-/** Viático total de un día (se reparte entre las personas que van). Si no hay fila, vale el viático estándar. */
-@Entity(tableName = "day_expense")
-data class DayExpense(@PrimaryKey val date: Long, val amount: Double)
-
 @Dao
 interface AppDao {
     @Query("SELECT * FROM person ORDER BY name") fun persons(): Flow<List<Person>>
@@ -74,26 +91,33 @@ interface AppDao {
 
     @Query("SELECT * FROM workday WHERE date BETWEEN :from AND :to")
     fun workdays(from: Long, to: Long): Flow<List<Workday>>
+    @Query("SELECT * FROM workday ORDER BY date") fun allWorkdays(): Flow<List<Workday>>
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertWorkday(w: Workday)
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun insertWorkdays(list: List<Workday>)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertWorkdays(list: List<Workday>)
     @Query("SELECT * FROM workday WHERE personId = :pid") suspend fun workdaysOfPerson(pid: Long): List<Workday>
+    @Query("SELECT * FROM workday WHERE date IN (:dates)") suspend fun workdaysOn(dates: List<Long>): List<Workday>
+    @Query("DELETE FROM workday WHERE date IN (:dates)") suspend fun deleteWorkdaysOn(dates: List<Long>)
+    @Query("DELETE FROM workday WHERE personId = :pid AND date = :date") suspend fun deleteWorkday(pid: Long, date: Long)
+
+    @Query("SELECT * FROM expense WHERE date BETWEEN :from AND :to") fun expenses(from: Long, to: Long): Flow<List<Expense>>
+    @Query("SELECT * FROM expense") fun allExpenses(): Flow<List<Expense>>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertExpense(e: Expense)
+    @Insert suspend fun insertExpenses(list: List<Expense>)
+    @Delete suspend fun deleteExpense(e: Expense)
+    @Query("DELETE FROM expense WHERE date IN (:dates)") suspend fun deleteExpensesOn(dates: List<Long>)
+    @Query("DELETE FROM expense WHERE personId = :pid AND date IN (:dates)") suspend fun deleteExpensesOf(pid: Long, dates: List<Long>)
+    @Query("DELETE FROM expense WHERE personId = :pid AND date = :date") suspend fun deleteExpensesOfDay(pid: Long, date: Long)
+
+    @Query("SELECT * FROM expense_concept ORDER BY name") fun concepts(): Flow<List<ExpenseConcept>>
+    @Query("SELECT COUNT(*) FROM expense_concept") suspend fun conceptCount(): Int
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertConcept(c: ExpenseConcept)
+    @Delete suspend fun deleteConcept(c: ExpenseConcept)
+
     @Query("SELECT * FROM special_day ORDER BY month, day") fun specialDays(): Flow<List<SpecialDay>>
     @Insert suspend fun insertSpecial(s: SpecialDay): Long
     @Update suspend fun updateSpecial(s: SpecialDay)
     @Delete suspend fun deleteSpecial(s: SpecialDay)
-    @Query("SELECT * FROM workday ORDER BY date") fun allWorkdays(): Flow<List<Workday>>
-    @Query("SELECT * FROM day_expense") fun dayExpenses(): Flow<List<DayExpense>>
-    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun setDayExpense(e: DayExpense)
-    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun setDayExpenses(list: List<DayExpense>)
-    @Query("DELETE FROM day_expense WHERE date = :date") suspend fun clearDayExpense(date: Long)
-    @Query("DELETE FROM day_expense WHERE date IN (:dates)") suspend fun clearDayExpenses(dates: List<Long>)
-    @Query("SELECT * FROM workday WHERE date IN (:dates)") suspend fun workdaysOn(dates: List<Long>): List<Workday>
-    @Query("DELETE FROM workday WHERE date IN (:dates)") suspend fun deleteWorkdaysOn(dates: List<Long>)
-    @Query("DELETE FROM workday WHERE personId = :pid AND date = :date")
-    suspend fun deleteWorkday(pid: Long, date: Long)
-    @Query("UPDATE workday SET pay = :pay, expenses = :exp WHERE personId = :pid")
-    suspend fun applyRates(pid: Long, pay: Double, exp: Double)
 }
 
 private val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -114,27 +138,79 @@ private val MIGRATION_3_4 = object : Migration(3, 4) {
     }
 }
 
-@Database(entities = [Person::class, Workday::class, DayExpense::class, SpecialDay::class], version = 4, exportSchema = false)
+/** Viáticos por persona y día con concepto. El viático "total por día repartido" de las versiones anteriores se descarta. */
+private val MIGRATION_4_5 = object : Migration(4, 5) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("DROP TABLE IF EXISTS day_expense")
+        db.execSQL("CREATE TABLE IF NOT EXISTS expense (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, personId INTEGER NOT NULL, date INTEGER NOT NULL, concept TEXT NOT NULL, amount REAL NOT NULL, FOREIGN KEY(personId) REFERENCES person(id) ON UPDATE NO ACTION ON DELETE CASCADE)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_expense_personId ON expense (personId)")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_expense_date ON expense (date)")
+        db.execSQL("CREATE TABLE IF NOT EXISTS expense_concept (name TEXT NOT NULL, defaultAmount REAL NOT NULL, PRIMARY KEY(name))")
+    }
+}
+
+@Database(entities = [Person::class, Workday::class, Expense::class, ExpenseConcept::class, SpecialDay::class], version = 5, exportSchema = false)
 abstract class AppDb : RoomDatabase() {
     abstract fun dao(): AppDao
     companion object {
         @Volatile private var inst: AppDb? = null
         fun get(c: Context): AppDb = inst ?: synchronized(this) {
             inst ?: Room.databaseBuilder(c.applicationContext, AppDb::class.java, "jornadas.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                 .build().also { inst = it }
         }
     }
 }
 
+private fun titleCase(s: String) =
+    s.trim().split(" ").filter { it.isNotEmpty() }.joinToString(" ") { w -> w.lowercase().replaceFirstChar { it.uppercase() } }
+
+/** Lee una fecha de una celda: número de Excel, o texto tipo 28/2/2025 o 2/28/2025. */
+private fun readDate(sh: SheetData, r: Int, c: Int): Long? {
+    sh.num(r, c)?.let { return it.toLong() - 25569 }
+    val txt = sh[r, c]?.trim() ?: return null
+    val p = txt.split("/", "-", ".")
+    if (p.size != 3) return null
+    val a = p[0].trim().toIntOrNull() ?: return null
+    val b = p[1].trim().toIntOrNull() ?: return null
+    var y = p[2].trim().toIntOrNull() ?: return null
+    if (y < 100) y += 2000
+    val (d, m) = if (a > 12) a to b else if (b > 12) b to a else a to b
+    return try { LocalDate.of(y, m, d).toEpochDay() } catch (e: Exception) { null }
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainVM(app: Application) : AndroidViewModel(app) {
     private val dao = AppDb.get(app).dao()
+    private val prefs = app.getSharedPreferences("app", Context.MODE_PRIVATE)
     val month = MutableStateFlow(YearMonth.now())   // siempre arranca en el mes actual
     val persons = dao.persons().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val workdays = month.flatMapLatest { m ->
         dao.workdays(m.atDay(1).toEpochDay(), m.atEndOfMonth().toEpochDay())
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val allWorkdays = dao.allWorkdays().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    // ----- Viáticos por persona y día, con concepto -----
+    val expenses = month.flatMapLatest { m ->
+        dao.expenses(m.atDay(1).toEpochDay(), m.atEndOfMonth().toEpochDay())
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val allExpenses = dao.allExpenses().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+    val concepts = dao.concepts().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    /** Agrega un viático. Si el concepto es nuevo, lo suma a la lista de tipos de viático. */
+    fun addExpense(personId: Long, date: Long, concept: String, amount: Double) = viewModelScope.launch {
+        val name = concept.trim()
+        if (name.isEmpty()) return@launch
+        val known = concepts.value.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        if (known == null) dao.upsertConcept(ExpenseConcept(name, 0.0))
+        dao.upsertExpense(Expense(personId = personId, date = date, concept = known?.name ?: name, amount = amount))
+    }
+    fun saveExpense(e: Expense) = viewModelScope.launch { dao.upsertExpense(e) }
+    fun deleteExpense(e: Expense) = viewModelScope.launch { dao.deleteExpense(e) }
+    fun saveConcept(c: ExpenseConcept) = viewModelScope.launch {
+        if (c.name.isNotBlank()) dao.upsertConcept(c.copy(name = c.name.trim()))
+    }
+    fun deleteConcept(c: ExpenseConcept) = viewModelScope.launch { dao.deleteConcept(c) }
 
     // ----- Días especiales (pago multiplicado) -----
     val specials = dao.specialDays().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
@@ -155,49 +231,43 @@ class MainVM(app: Application) : AndroidViewModel(app) {
 
     fun deleteSpecial(sd: SpecialDay) = viewModelScope.launch { dao.deleteSpecial(sd) }
 
-    // ----- Viáticos: un total por día, repartido entre los que van -----
-    private val prefs = app.getSharedPreferences("app", Context.MODE_PRIVATE)
-    val defaultExpense = MutableStateFlow(prefs.getString("defExp", "0")?.toDoubleOrNull() ?: 0.0)
-    fun setDefaultExpense(v: Double) { defaultExpense.value = v; prefs.edit().putString("defExp", v.toString()).apply() }
-    val dayExpenses = dao.dayExpenses().map { l -> l.associate { it.date to it.amount } }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
-    fun setDayExpense(date: Long, amount: Double?) = viewModelScope.launch {
-        if (amount == null) dao.clearDayExpense(date) else dao.setDayExpense(DayExpense(date, amount))
-    }
-    fun setSelectedDayExpense(amount: Double) = viewModelScope.launch {
-        dao.setDayExpenses(selected.value.map { DayExpense(it, amount) })
-    }
-    fun clearSelectedDayExpense() = viewModelScope.launch { dao.clearDayExpenses(selected.value.toList()) }
-
-    // ----- Todo el historial + exportar -----
-    val allWorkdays = dao.allWorkdays().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-
-    /** Arma el .xlsx. month = null exporta todo el historial. */
-    fun buildExport(month: YearMonth?, period: String): ByteArray {
-        val all = allWorkdays.value
-        val ws = if (month == null) all else {
-            val from = month.atDay(1).toEpochDay()
-            val to = month.atEndOfMonth().toEpochDay()
-            all.filter { it.date in from..to }
-        }
-        return XlsxExporter.build(persons.value, ws, dayExpenses.value, defaultExpense.value, specials.value, period)
+    // ----- Exportar -----
+    /** Arma el .xlsx. month = null exporta todo el historial; personId = null exporta a todas las personas. */
+    fun buildExport(month: YearMonth?, personId: Long?): ByteArray {
+        val ps = if (personId == null) persons.value else persons.value.filter { it.id == personId }
+        val ids = ps.map { it.id }.toSet()
+        val from = month?.atDay(1)?.toEpochDay() ?: Long.MIN_VALUE
+        val to = month?.atEndOfMonth()?.toEpochDay() ?: Long.MAX_VALUE
+        val ws = allWorkdays.value.filter { it.personId in ids && it.date in from..to }
+        val ex = allExpenses.value.filter { it.personId in ids && it.date in from..to }
+        return XlsxExporter.build(ps, ws, ex, concepts.value, specials.value, multi = ps.size > 1)
     }
 
-    // ----- Importar una planilla exportada por la app -----
+    // ----- Importar una planilla exportada por la app (o con el mismo formato) -----
     fun importXlsx(bytes: ByteArray, onDone: (String) -> Unit) = viewModelScope.launch {
         val msg = try { doImport(bytes) } catch (e: Exception) {
-            "No pude leer el archivo. ¿Es una planilla Excel exportada por esta app?"
+            "No pude leer el archivo. ¿Es una planilla Excel con el formato de la app?"
         }
         onDone(msg)
     }
 
     private suspend fun doImport(bytes: ByteArray): String {
         val wb = XlsxReader.read(bytes)
-        val reserved = setOf("Resumen", "Por mes", "Personas", "Especiales")
+        val reserved = setOf("Personas", "Especiales", "Conceptos")
         val existing = persons.value.toMutableList()
         fun key(s: String) = s.trim().lowercase()
         var newPersons = 0
         var newSpecials = 0
+
+        suspend fun personNamed(name: String): Person {
+            val found = existing.firstOrNull { key(it.name) == key(name) }
+            if (found != null) return found
+            val p = Person(name = name.trim())
+            val np = p.copy(id = dao.insertPerson(p))
+            existing.add(np)
+            newPersons++
+            return np
+        }
 
         // Personas y tarifas
         wb["Personas"]?.let { sh ->
@@ -217,8 +287,16 @@ class MainVM(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        // Viático estándar (solo si todavía no lo cargaste)
-        wb["Resumen"]?.num(2, 2)?.let { if (it > 0.0 && defaultExpense.value == 0.0) setDefaultExpense(it) }
+        // Tipos de viático
+        val knownConcepts = concepts.value.associateBy { key(it.name) }.toMutableMap()
+        wb["Conceptos"]?.let { sh ->
+            for (r in 2..sh.maxRow) {
+                val nm = sh[r, 0] ?: continue
+                val c = ExpenseConcept(knownConcepts[key(nm)]?.name ?: nm.trim(), sh.num(r, 1) ?: 0.0)
+                dao.upsertConcept(c)
+                knownConcepts[key(nm)] = c
+            }
+        }
         // Días especiales
         wb["Especiales"]?.let { sh ->
             val cur = specials.value
@@ -234,33 +312,66 @@ class MainVM(app: Application) : AndroidViewModel(app) {
                 else dao.updateSpecial(same.copy(label = label, multiplier = m))
             }
         }
-        // Días de cada persona
+
+        // Hojas de meses: DÍA | PRECIO | (un viático por columna) | TOTAL | NOTA ... PERSONA
         val work = ArrayList<Workday>()
-        val dayExp = HashMap<Long, Double>()
+        val exps = ArrayList<Expense>()
         for ((name, sh) in wb) {
-            if (name in reserved || sh[1, 0] != "Fecha") continue
-            val found = existing.firstOrNull { XlsxExporter.sanitizeName(it.name).equals(name, ignoreCase = true) }
-                ?: existing.firstOrNull { key(it.name) == key(name) }
-            val person = found ?: run {
-                val p = Person(name = name.trim())
-                val np = p.copy(id = dao.insertPerson(p))
-                existing.add(np); newPersons++
-                np
-            }
-            for (r in 2..sh.maxRow) {
-                val serial = sh.num(r, 0) ?: break      // fila TOTAL o vacía: termina
-                val date = serial.toLong() - 25569
-                work.add(Workday(personId = person.id, date = date, pay = sh.num(r, 3) ?: 0.0, expenses = 0.0, note = sh[r, 2] ?: ""))
-                sh.num(r, 4)?.let { dayExp[date] = it }
+            if (name in reserved) continue
+            val a = sh[1, 0]?.trim()?.uppercase()
+            if ((a == "DÍA" || a == "DIA") && sh[1, 2]?.trim()?.uppercase() == "PRECIO") {
+                val cols = ArrayList<Pair<Int, String>>()
+                var totalCol = -1
+                for (c in 3..40) {
+                    val h = sh[1, c]?.trim() ?: continue
+                    if (h.uppercase() == "TOTAL") { totalCol = c; break }
+                    cols.add(c to h)
+                }
+                var noteCol = -1
+                var personName: String? = null
+                for (c in 0..60) {
+                    val h = sh[1, c]?.trim() ?: continue
+                    if (totalCol >= 0 && c == totalCol + 1 && h.uppercase() == "NOTA") noteCol = c
+                    if (h.uppercase() == "PERSONA") personName = sh[1, c + 1]?.trim()
+                }
+                // Si el archivo no dice de quién es (por ejemplo una planilla armada a mano): la única persona que haya, o "Importado"
+                val person = personNamed(personName ?: if (existing.size == 1) existing[0].name else "Importado")
+                for (r in 2..sh.maxRow) {
+                    val date = readDate(sh, r, 1) ?: continue
+                    val note = if (noteCol >= 0) sh[r, noteCol] ?: "" else ""
+                    work.add(Workday(personId = person.id, date = date, pay = sh.num(r, 2) ?: 0.0, expenses = 0.0, note = note))
+                    for ((c, h) in cols) {
+                        val v = sh.num(r, c) ?: continue
+                        if (v == 0.0) continue
+                        val known = knownConcepts[key(h)]
+                        val cname = known?.name ?: titleCase(h)
+                        if (known == null) {
+                            val nc = ExpenseConcept(cname, 0.0)
+                            dao.upsertConcept(nc)
+                            knownConcepts[key(h)] = nc
+                        }
+                        exps.add(Expense(personId = person.id, date = date, concept = cname, amount = v))
+                    }
+                }
+            } else if (a == "FECHA") {
+                // Formato de versiones anteriores: solo se importan los días con su pago
+                val person = personNamed(name)
+                for (r in 2..sh.maxRow) {
+                    val serial = sh.num(r, 0) ?: break
+                    work.add(Workday(personId = person.id, date = serial.toLong() - 25569, pay = sh.num(r, 3) ?: 0.0, expenses = 0.0, note = sh[r, 2] ?: ""))
+                }
             }
         }
         if (work.isEmpty() && newPersons == 0 && newSpecials == 0) return "No encontré días en el archivo."
-        if (work.isNotEmpty()) dao.upsertWorkdays(work)
-        val def = defaultExpense.value
-        for ((date, v) in dayExp) {
-            if (kotlin.math.abs(v - def) > 0.005) dao.setDayExpense(DayExpense(date, v)) else dao.clearDayExpense(date)
+        if (work.isNotEmpty()) {
+            dao.upsertWorkdays(work)
+            // Los viáticos de esas personas y fechas se reemplazan por los del archivo (así importar dos veces no duplica)
+            for ((pid, list) in work.groupBy { it.personId }) {
+                list.map { it.date }.chunked(500).forEach { dao.deleteExpensesOf(pid, it) }
+            }
         }
-        return "Listo: ${work.size} días cargados" +
+        if (exps.isNotEmpty()) dao.insertExpenses(exps)
+        return "Listo: ${work.size} días y ${exps.size} viáticos cargados" +
             (if (newPersons > 0) ", $newPersons personas nuevas" else "") +
             (if (newSpecials > 0) ", $newSpecials días especiales" else "") + "."
     }
@@ -276,8 +387,8 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     fun toggleAssignee(id: Long) { assignees.value = if (id in assignees.value) assignees.value - id else assignees.value + id }
     fun exitSelecting() { selecting.value = false; selected.value = emptySet(); assignees.value = emptySet() }
 
-    /** Marca a las personas elegidas en los días elegidos. Si viene pay lo fija (si no, usa la tarifa o deja lo que había). Si viene dayExp fija el viático total de esos días. */
-    fun assign(pay: Double?, dayExp: Double?) = viewModelScope.launch {
+    /** Marca a las personas elegidas en los días elegidos. Si viene pay lo fija (si no, usa la tarifa o deja lo que había). */
+    fun assign(pay: Double?) = viewModelScope.launch {
         val days = selected.value.toList()
         val people = persons.value.filter { it.id in assignees.value }
         if (days.isEmpty() || people.isEmpty()) return@launch
@@ -289,7 +400,6 @@ class MainVM(app: Application) : AndroidViewModel(app) {
             else cur.copy(pay = pay ?: cur.pay)
         }
         dao.upsertWorkdays(out)
-        if (dayExp != null) dao.setDayExpenses(days.map { DayExpense(it, dayExp) })
     }
 
     /** Cambia solo el pago de las personas elegidas en los días elegidos donde ya van. */
@@ -299,30 +409,40 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         if (list.isNotEmpty()) dao.upsertWorkdays(list)
     }
 
-    /** Borra a todas las personas de los días elegidos (y el viático especial de esos días). */
+    /** Agrega un viático (concepto + monto) a cada persona elegida en cada día elegido donde ya va. */
+    fun addExpenseToSelected(concept: String, amount: Double) = viewModelScope.launch {
+        val ids = assignees.value
+        val list = dao.workdaysOn(selected.value.toList()).filter { it.personId in ids }
+            .map { Expense(personId = it.personId, date = it.date, concept = concept, amount = amount) }
+        if (list.isNotEmpty()) dao.insertExpenses(list)
+    }
+
+    /** Borra todos los viáticos de las personas elegidas en los días elegidos. */
+    fun clearExpensesOnSelected() = viewModelScope.launch {
+        val days = selected.value.toList()
+        for (pid in assignees.value) dao.deleteExpensesOf(pid, days)
+    }
+
+    /** Borra a todas las personas de los días elegidos (y sus viáticos). */
     fun clearSelectedDays() = viewModelScope.launch {
         val days = selected.value.toList()
         if (days.isEmpty()) return@launch
         dao.deleteWorkdaysOn(days)
-        dao.clearDayExpenses(days)
+        dao.deleteExpensesOn(days)
     }
 
     fun unassign() = viewModelScope.launch {
         val people = persons.value.filter { it.id in assignees.value }
-        for (d in selected.value) for (p in people) dao.deleteWorkday(p.id, d)
+        for (d in selected.value) for (p in people) {
+            dao.deleteWorkday(p.id, d)
+            dao.deleteExpensesOfDay(p.id, d)
+        }
     }
 
-    // ----- Hoy -----
-    val today = MutableStateFlow(LocalDate.now())
-    fun refreshToday() { today.value = LocalDate.now() }
-    val todayWorks = today.flatMapLatest { d -> dao.workdays(d.toEpochDay(), d.toEpochDay()) }
-        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
-
-    init { viewModelScope.launch { seedOnce() } }
+    init { viewModelScope.launch { seedOnce(); seedConcepts() } }
 
     /** Primera vez que se abre la app: carga los días del Excel (Perez2023.xlsx). No cambia el mes que se muestra. */
     private suspend fun seedOnce() {
-        val prefs = getApplication<Application>().getSharedPreferences("app", Context.MODE_PRIVATE)
         if (prefs.getBoolean("seeded", false)) return
         if (dao.personCount() == 0) {
             val text = getApplication<Application>().assets.open("seed.json").bufferedReader().readText()
@@ -338,9 +458,21 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         prefs.edit().putBoolean("seeded", true).apply()
     }
 
+    /** Tipos de viático de arranque (el monto habitual lo ponés vos en la pestaña Personas). */
+    private suspend fun seedConcepts() {
+        if (prefs.getBoolean("conceptsSeeded", false)) return
+        if (dao.conceptCount() == 0) {
+            listOf("Colectivo", "Uber", "Remis").forEach { dao.upsertConcept(ExpenseConcept(it, 0.0)) }
+        }
+        prefs.edit().putBoolean("conceptsSeeded", true).apply()
+    }
+
     fun toggle(p: Person, date: LocalDate, on: Boolean) = viewModelScope.launch {
         if (on) dao.upsertWorkday(Workday(personId = p.id, date = date.toEpochDay(), pay = payOf(p, date), expenses = 0.0))
-        else dao.deleteWorkday(p.id, date.toEpochDay())
+        else {
+            dao.deleteWorkday(p.id, date.toEpochDay())
+            dao.deleteExpensesOfDay(p.id, date.toEpochDay())
+        }
     }
 
     fun saveWorkday(w: Workday) = viewModelScope.launch { dao.upsertWorkday(w) }

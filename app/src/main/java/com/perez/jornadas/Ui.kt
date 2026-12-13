@@ -26,6 +26,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -53,9 +55,8 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LifecycleEventEffect
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import java.io.File
 import java.time.Instant
 import java.time.ZoneOffset
@@ -89,37 +90,35 @@ private fun specialDateText(s: SpecialDay): String {
 }
 private fun String.cap() = replaceFirstChar { it.uppercase() }
 private fun monthTitle(m: YearMonth) = m.month.getDisplayName(TextStyle.FULL, AR).cap() + " " + m.year
-/** Parte de viático que le toca a esta persona ese día: (viático del día) / (personas que van ese día). */
-private fun expOf(w: Workday, counts: Map<Long, Int>, ov: Map<Long, Double>, def: Double): Double {
-    val n = counts[w.date] ?: 0
-    return if (n == 0) 0.0 else (ov[w.date] ?: def) / n
-}
-private fun countsOf(works: List<Workday>): Map<Long, Int> = works.groupingBy { it.date }.eachCount()
+/** Suma de los viáticos de una persona en una lista de viáticos. */
+private fun sumExp(list: List<Expense>, pid: Long): Double = list.filter { it.personId == pid }.sumOf { it.amount }
 private fun dateTitle(d: LocalDate) = d.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM yyyy", AR)).cap()
 
 /* ---------- Raíz: header, pestañas animadas y pantalla de entrada ---------- */
 
 @Composable
 fun AppRoot(vm: MainVM) {
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    val pager = rememberPagerState(pageCount = { 4 })
+    val scope = rememberCoroutineScope()
     var splash by rememberSaveable { mutableStateOf(true) }
-    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { vm.refreshToday() }
     LaunchedEffect(Unit) { delay(1500); splash = false }
 
     val tabs = listOf(
         Triple("Calendario", Icons.Rounded.CalendarMonth, "Marcá tus días de trabajo"),
-        Triple("Planilla", Icons.Rounded.TableChart, "Pago y viático de cada día"),
+        Triple("Planilla", Icons.Rounded.TableChart, "Pago y viáticos de cada día"),
         Triple("Resumen", Icons.Rounded.Assessment, "Totales por persona"),
         Triple("Personas", Icons.Rounded.Group, "Quién trabaja y sus tarifas")
     )
     Box(Modifier.fillMaxSize()) {
         Scaffold(
-            topBar = { AppHeader(tabs[tab].third) },
+            topBar = { AppHeader(tabs[pager.currentPage].third) },
             bottomBar = {
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                     tabs.forEachIndexed { i, t ->
                         NavigationBarItem(
-                            selected = tab == i, onClick = { tab = i }, icon = { Icon(t.second, null) }, label = { Text(t.first) },
+                            selected = pager.currentPage == i,
+                            onClick = { scope.launch { pager.animateScrollToPage(i) } },
+                            icon = { Icon(t.second, null) }, label = { Text(t.first) },
                             colors = NavigationBarItemDefaults.colors(
                                 indicatorColor = MaterialTheme.colorScheme.primaryContainer,
                                 selectedIconColor = MaterialTheme.colorScheme.primary,
@@ -130,17 +129,8 @@ fun AppRoot(vm: MainVM) {
                 }
             }
         ) { pad ->
-            AnimatedContent(
-                targetState = tab,
-                modifier = Modifier.padding(pad).fillMaxSize(),
-                transitionSpec = {
-                    val dir = if (targetState > initialState) 1 else -1
-                    (slideInHorizontally(tween(260)) { it * dir / 5 } + fadeIn(tween(260))) togetherWith
-                        (slideOutHorizontally(tween(200)) { -it * dir / 5 } + fadeOut(tween(160)))
-                },
-                label = "tabs"
-            ) { t ->
-                when (t) {
+            HorizontalPager(state = pager, modifier = Modifier.padding(pad).fillMaxSize()) { page ->
+                when (page) {
                     0 -> CalendarScreen(vm)
                     1 -> PlanillaScreen(vm)
                     2 -> SummaryScreen(vm)
@@ -324,9 +314,7 @@ fun CalendarScreen(vm: MainVM) {
     val selected by vm.selected.collectAsState()
     val assignees by vm.assignees.collectAsState()
     val specials by vm.specials.collectAsState()
-    val ov by vm.dayExpenses.collectAsState()
-    val def by vm.defaultExpense.collectAsState()
-    val counts = remember(days) { countsOf(days) }
+    val ex by vm.expenses.collectAsState()
     var sheetDate by remember { mutableStateOf<LocalDate?>(null) }
 
     Box(Modifier.fillMaxSize()) {
@@ -385,7 +373,7 @@ fun CalendarScreen(vm: MainVM) {
                 val ws = days.filter { it.personId == p.id }
                 PersonTotalCard(
                     p.name, colorOf(i), ws.size,
-                    ws.sumOf { it.pay }, ws.sumOf { expOf(it, counts, ov, def) }
+                    ws.sumOf { it.pay }, sumExp(ex, p.id)
                 )
                 Spacer(Modifier.height(10.dp))
             }
@@ -451,9 +439,11 @@ fun DayCell(
 
 @Composable
 fun SelectionPanel(vm: MainVM, persons: List<Person>, month: YearMonth, selected: Set<Long>, assignees: Set<Long>) {
+    val concepts by vm.concepts.collectAsState()
     var showAmounts by remember { mutableStateOf(false) }
     var pay by remember { mutableStateOf("") }
     var exp by remember { mutableStateOf("") }
+    var concept by remember { mutableStateOf<String?>(null) }
     var confirmClear by remember { mutableStateOf(false) }
     val monthDays = (1..month.lengthOfMonth()).map { month.atDay(it) }
     val ready = selected.isNotEmpty() && assignees.isNotEmpty()
@@ -507,20 +497,31 @@ fun SelectionPanel(vm: MainVM, persons: List<Person>, month: YearMonth, selected
             TextButton(onClick = { showAmounts = !showAmounts }, contentPadding = PaddingValues(horizontal = 4.dp)) {
                 Icon(Icons.Rounded.Payments, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text(if (showAmounts) "Ocultar montos" else "Fijar montos para estos días (opcional)")
+                Text(if (showAmounts) "Ocultar pago y viáticos" else "Fijar pago o agregar viáticos (opcional)")
             }
             AnimatedVisibility(visible = showAmounts) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(pay, { pay = it }, label = { Text("Pago por persona") }, singleLine = true,
-                            leadingIcon = { Icon(Icons.Rounded.Payments, null) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                        OutlinedTextField(exp, { exp = it }, label = { Text("Viático del día") }, singleLine = true,
-                            leadingIcon = { Icon(Icons.Rounded.ReceiptLong, null) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                    OutlinedTextField(pay, { pay = it }, label = { Text("Pago por persona") }, singleLine = true,
+                        leadingIcon = { Icon(Icons.Rounded.Payments, null) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
+                    Text("Viático:", style = MaterialTheme.typography.labelLarge)
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        concepts.forEach { c ->
+                            FilterChip(
+                                selected = concept == c.name,
+                                onClick = {
+                                    concept = if (concept == c.name) null else c.name
+                                    if (concept != null && c.defaultAmount > 0.0) exp = fmtInput(c.defaultAmount)
+                                },
+                                label = { Text(c.name) }
+                            )
+                        }
                     }
+                    OutlinedTextField(exp, { exp = it }, label = { Text("Monto del viático") }, singleLine = true,
+                        leadingIcon = { Icon(Icons.Rounded.ReceiptLong, null) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
                     Text(
-                        "Pago: vacío usa el pago de la persona para ese día de la semana. Viático del día: total que se reparte entre los que van; vacío no lo cambia.",
+                        "Pago: vacío usa el pago de la persona para ese día. El viático se agrega a cada persona elegida en los días elegidos donde ya va.",
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -529,15 +530,15 @@ fun SelectionPanel(vm: MainVM, persons: List<Person>, month: YearMonth, selected
                             enabled = ready && pay.toAmount() != null
                         ) { Text("Solo cambiar pago") }
                         OutlinedButton(
-                            onClick = { exp.toAmount()?.let { vm.setSelectedDayExpense(it) } },
-                            enabled = selected.isNotEmpty() && exp.toAmount() != null
-                        ) { Text("Solo fijar viático") }
-                        TextButton(onClick = { vm.clearSelectedDayExpense() }, enabled = selected.isNotEmpty()) { Text("Viático estándar") }
+                            onClick = { concept?.let { c -> exp.toAmount()?.let { a -> vm.addExpenseToSelected(c, a) } } },
+                            enabled = ready && concept != null && exp.toAmount() != null
+                        ) { Text("Agregar viático") }
+                        TextButton(onClick = { vm.clearExpensesOnSelected() }, enabled = ready) { Text("Quitar viáticos") }
                     }
                 }
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { vm.assign(pay.toAmount(), exp.toAmount()) }, enabled = ready, modifier = Modifier.weight(1f)) {
+                Button(onClick = { vm.assign(pay.toAmount()) }, enabled = ready, modifier = Modifier.weight(1f)) {
                     Icon(Icons.Rounded.PersonAdd, null, Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text("Asignar")
@@ -564,19 +565,16 @@ fun SelectionPanel(vm: MainVM, persons: List<Person>, month: YearMonth, selected
         onDismissRequest = { confirmClear = false },
         icon = { Icon(Icons.Rounded.DeleteSweep, null) },
         title = { Text("¿Borrar " + (if (selected.size == 1) "el día elegido?" else "los ${selected.size} días elegidos?")) },
-        text = { Text("Se quita a todas las personas de esos días y se borra su viático especial. No se puede deshacer.") },
+        text = { Text("Se quita a todas las personas de esos días, con sus viáticos. No se puede deshacer.") },
         confirmButton = { TextButton(onClick = { vm.clearSelectedDays(); confirmClear = false }) { Text("Borrar") } },
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancelar") } }
     )
 }
 
 @Composable
-fun TotalCard(vm: MainVM, days: List<Workday>, title: String = "Total del mes") {
-    val ov by vm.dayExpenses.collectAsState()
-    val def by vm.defaultExpense.collectAsState()
+fun TotalCard(days: List<Workday>, expenses: List<Expense>, title: String = "Total del mes") {
     val pay = days.sumOf { it.pay }
-    val counts = remember(days) { countsOf(days) }
-    val exp = days.sumOf { expOf(it, counts, ov, def) }
+    val exp = expenses.sumOf { it.amount }
     Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(BrandBrush).padding(20.dp)) {
         Text(title, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelLarge)
         Text(animatedMoney(pay + exp), color = Color.White, style = MaterialTheme.typography.headlineLarge)
@@ -594,11 +592,9 @@ fun TotalCard(vm: MainVM, days: List<Workday>, title: String = "Total del mes") 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DaySheet(vm: MainVM, date: LocalDate, persons: List<Person>, works: List<Workday>, onClose: () -> Unit) {
-    val ov by vm.dayExpenses.collectAsState()
-    val def by vm.defaultExpense.collectAsState()
+    val allEx by vm.allExpenses.collectAsState()
     val e = date.toEpochDay()
-    val dayTotal = ov[e] ?: def
-    val n = works.size
+    val dayEx = allEx.filter { it.date == e }
     val specials by vm.specials.collectAsState()
     val sp = specials.firstOrNull { it.matches(date) }
     var specialDialog by remember { mutableStateOf(false) }
@@ -620,33 +616,18 @@ fun DaySheet(vm: MainVM, date: LocalDate, persons: List<Person>, works: List<Wor
             )
             if (persons.isEmpty()) Text("Primero agregá personas en la pestaña Personas.")
             persons.forEachIndexed { i, p ->
-                PersonDayRow(vm, date, p, colorOf(i), works.firstOrNull { it.personId == p.id })
+                PersonDayRow(vm, date, p, colorOf(i), works.firstOrNull { it.personId == p.id }, dayEx.filter { it.personId == p.id })
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
-            var expText by remember(e) { mutableStateOf(ov[e]?.let { fmtInput(it) } ?: "") }
-            OutlinedTextField(
-                expText, { expText = it; vm.setDayExpense(e, it.toAmount()) },
-                label = { Text("Viático del día (total)") },
-                placeholder = { Text(fmtInput(def)) },
-                singleLine = true,
-                leadingIcon = { Icon(Icons.Rounded.ReceiptLong, null) },
-                supportingText = {
-                    Text(
-                        if (n > 0) "Se reparte entre $n: ${money(dayTotal / n)} cada uno. Vacío = viático estándar."
-                        else "Todavía no hay nadie asignado. Vacío = viático estándar (${money(def)})."
-                    )
-                },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(Modifier.height(8.dp))
-            MoneyLine("Total del día", works.sumOf { it.pay } + if (n > 0) dayTotal else 0.0, bold = true)
+            MoneyLine("Total del día", works.sumOf { it.pay } + dayEx.sumOf { it.amount }, bold = true)
         }
     }
 }
 
 @Composable
-fun PersonDayRow(vm: MainVM, date: LocalDate, p: Person, color: Color, w: Workday?) {
+fun PersonDayRow(vm: MainVM, date: LocalDate, p: Person, color: Color, w: Workday?, items: List<Expense>) {
+    val concepts by vm.concepts.collectAsState()
+    var other by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { vm.toggle(p, date, w == null) }) {
         Checkbox(checked = w != null, onCheckedChange = { vm.toggle(p, date, it) })
         Avatar(p.name, color, 28.dp)
@@ -658,15 +639,80 @@ fun PersonDayRow(vm: MainVM, date: LocalDate, p: Person, color: Color, w: Workda
             var pay by remember(w.id) { mutableStateOf(fmtInput(w.pay)) }
             var note by remember(w.id) { mutableStateOf(w.note) }
             fun save() = vm.saveWorkday(w.copy(pay = pay.toAmount() ?: 0.0, note = note))
-            Row(Modifier.padding(start = 12.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(pay, { pay = it; save() }, label = { Text("Pago") }, singleLine = true,
-                    leadingIcon = { Icon(Icons.Rounded.Payments, null) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                OutlinedTextField(note, { note = it; save() }, label = { Text("Lugar / nota") }, singleLine = true,
-                    leadingIcon = { Icon(Icons.Rounded.Place, null) }, modifier = Modifier.weight(1f))
+            Column(Modifier.padding(start = 12.dp, bottom = 10.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(pay, { pay = it; save() }, label = { Text("Pago del día") }, singleLine = true,
+                        leadingIcon = { Icon(Icons.Rounded.Payments, null) },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                    OutlinedTextField(note, { note = it; save() }, label = { Text("Lugar / nota") }, singleLine = true,
+                        leadingIcon = { Icon(Icons.Rounded.Place, null) }, modifier = Modifier.weight(1f))
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.ReceiptLong, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.secondary)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Viáticos", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                    Text(money(items.sumOf { it.amount }), style = MaterialTheme.typography.labelLarge)
+                }
+                items.forEach { ex -> ExpenseRow(vm, ex) }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    concepts.forEach { c ->
+                        AssistChip(onClick = { vm.addExpense(p.id, w.date, c.name, c.defaultAmount) }, label = { Text("+ ${c.name}") })
+                    }
+                    AssistChip(onClick = { other = true }, label = { Text("+ Otro") })
+                }
             }
         }
     }
+    if (other && w != null) NameAmountDialog(
+        title = "Otro viático", nameLabel = "Concepto (ej. Taxi)", amountLabel = "Monto",
+        onDismiss = { other = false },
+        onSave = { name, amount -> vm.addExpense(p.id, w.date, name, amount); other = false }
+    )
+}
+
+/** Un viático de un día: concepto, monto editable y botón para borrarlo. */
+@Composable
+fun ExpenseRow(vm: MainVM, ex: Expense) {
+    var amt by remember(ex.id) { mutableStateOf(fmtInput(ex.amount)) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(ex.concept, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        OutlinedTextField(
+            amt, { amt = it; vm.saveExpense(ex.copy(amount = it.toAmount() ?: 0.0)) },
+            singleLine = true, placeholder = { Text("Monto") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.width(140.dp)
+        )
+        IconButton(onClick = { vm.deleteExpense(ex) }) { Icon(Icons.Rounded.Delete, "Quitar viático") }
+    }
+}
+
+/** Diálogo simple con un nombre y un monto (para "Otro viático" y para nuevos tipos de viático). */
+@Composable
+fun NameAmountDialog(
+    title: String, nameLabel: String, amountLabel: String,
+    onDismiss: () -> Unit, onSave: (String, Double) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var amount by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.ReceiptLong, null) },
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(name, { name = it }, label = { Text(nameLabel) }, singleLine = true)
+                OutlinedTextField(
+                    amount, { amount = it }, label = { Text(amountLabel) }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = name.isNotBlank(), onClick = { onSave(name.trim(), amount.toAmount() ?: 0.0) }) { Text("Guardar") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
+    )
 }
 
 /* ---------- Resumen ---------- */
@@ -676,13 +722,13 @@ fun SummaryScreen(vm: MainVM) {
     val persons by vm.persons.collectAsState()
     val monthDays by vm.workdays.collectAsState()
     val allDays by vm.allWorkdays.collectAsState()
-    val ov by vm.dayExpenses.collectAsState()
-    val def by vm.defaultExpense.collectAsState()
+    val monthEx by vm.expenses.collectAsState()
+    val allEx by vm.allExpenses.collectAsState()
     var all by rememberSaveable { mutableStateOf(false) }
     var export by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
     val days = if (all) allDays else monthDays
-    val counts = remember(days) { countsOf(days) }
+    val ex = if (all) allEx else monthEx
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -704,12 +750,12 @@ fun SummaryScreen(vm: MainVM) {
             }
         }
         if (!all) MonthHeader(vm) else Spacer(Modifier.height(12.dp))
-        TotalCard(vm, days, if (all) "Total de todos los días" else "Total del mes")
+        TotalCard(days, ex, if (all) "Total de todos los días" else "Total del mes")
         Spacer(Modifier.height(16.dp))
         persons.forEachIndexed { i, p ->
             val ws = days.filter { it.personId == p.id }
             val pay = ws.sumOf { it.pay }
-            val exp = ws.sumOf { expOf(it, counts, ov, def) }
+            val exp = sumExp(ex, p.id)
             SoftCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
                 Column(Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -729,6 +775,13 @@ fun SummaryScreen(vm: MainVM) {
                         MiniStat(Icons.Rounded.Payments, "Pago", animatedMoney(pay, short = true), MaterialTheme.colorScheme.primary, Modifier.weight(1f))
                         MiniStat(Icons.Rounded.ReceiptLong, "Viáticos", animatedMoney(exp, short = true), MaterialTheme.colorScheme.secondary, Modifier.weight(1f))
                     }
+                    // Viáticos por tipo (colectivo, uber...)
+                    val byConcept = ex.filter { it.personId == p.id }.groupBy { it.concept }
+                        .map { it.key to it.value.sumOf { e -> e.amount } }.sortedByDescending { it.second }
+                    if (byConcept.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        byConcept.forEach { (c, v) -> Line(c, money(v)) }
+                    }
                     if (all && ws.isNotEmpty()) {
                         HorizontalDivider(Modifier.padding(vertical = 12.dp))
                         Text("Mes por mes", style = MaterialTheme.typography.labelLarge)
@@ -737,7 +790,7 @@ fun SummaryScreen(vm: MainVM) {
                             .entries.sortedByDescending { it.key }
                             .forEach { (ym, list) ->
                                 val mp = list.sumOf { it.pay }
-                                val me = list.sumOf { expOf(it, counts, ov, def) }
+                                val me = ex.filter { it.personId == p.id && YearMonth.from(LocalDate.ofEpochDay(it.date)) == ym }.sumOf { it.amount }
                                 Line(monthTitle(ym) + " · " + list.size + (if (list.size == 1) " día" else " días"), money(mp + me))
                             }
                     }
@@ -761,32 +814,7 @@ fun PeopleScreen(vm: MainVM) {
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 16.dp, 16.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item {
-                val def by vm.defaultExpense.collectAsState()
-                var txt by remember { mutableStateOf(fmtInput(def)) }
-                SoftCard(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(16.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Rounded.ReceiptLong, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.secondary)
-                            Spacer(Modifier.width(8.dp))
-                            Text("Viático estándar por día", style = MaterialTheme.typography.titleSmall)
-                        }
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            txt, { txt = it; vm.setDefaultExpense(it.toAmount() ?: 0.0) },
-                            label = { Text("Total por día") }, singleLine = true,
-                            leadingIcon = { Icon(Icons.Rounded.Payments, null) },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(4.dp))
-                        Text(
-                            "Se reparte entre las personas que van ese día: si van los dos, cada uno la mitad. Cada día se puede cambiar.",
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
+            item { ConceptsCard(vm) }
             item { SpecialDaysCard(vm) }
             if (persons.isEmpty()) item {
                 Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -909,11 +937,10 @@ fun PersonDialog(p: Person?, onDismiss: () -> Unit, onSave: (Person, Boolean) ->
 fun PlanillaScreen(vm: MainVM) {
     val persons by vm.persons.collectAsState()
     val days by vm.workdays.collectAsState()
-    val ov by vm.dayExpenses.collectAsState()
-    val def by vm.defaultExpense.collectAsState()
+    val ex by vm.expenses.collectAsState()
+    val specials by vm.specials.collectAsState()
     var sheetDate by remember { mutableStateOf<LocalDate?>(null) }
     val dates = remember(days) { days.map { it.date }.distinct().sorted() }
-    val specials by vm.specials.collectAsState()
 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { MonthHeader(vm) }
@@ -926,50 +953,42 @@ fun PlanillaScreen(vm: MainVM) {
                     Icon(Icons.Rounded.TableChart, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.outline)
                     Spacer(Modifier.height(12.dp))
                     Text("No hay días cargados en este mes", style = MaterialTheme.typography.titleMedium)
-                    Text("Marcalos en el Calendario y acá les ponés el viático de cada uno.", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                    Text("Marcalos en el Calendario; acá ves el pago y los viáticos de cada uno. Tocá un día para editarlo.", color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                 }
             }
             items(dates, key = { it }) { e ->
                 val d = LocalDate.ofEpochDay(e)
                 val works = days.filter { it.date == e }
-                val n = works.size
-                val total = ov[e] ?: def
                 SoftCard(Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(14.dp)) {
-                        Row(Modifier.fillMaxWidth().clickable { sheetDate = d }, verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(d.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM", AR)).cap(), style = MaterialTheme.typography.titleSmall)
-                                specials.firstOrNull { it.matches(d) }?.let { sp ->
-                                    Text("★ ${sp.label} ×${fmtMult(sp.multiplier)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
+                    Column(Modifier.clickable { sheetDate = d }.padding(14.dp)) {
+                        Text(d.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM", AR)).cap(), style = MaterialTheme.typography.titleSmall)
+                        specials.firstOrNull { it.matches(d) }?.let { sp ->
+                            Text("★ ${sp.label} ×${fmtMult(sp.multiplier)}", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.tertiary)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        works.forEach { w ->
+                            val i = persons.indexOfFirst { it.id == w.personId }
+                            if (i >= 0) {
+                                val items = ex.filter { it.personId == w.personId && it.date == e }
+                                Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Avatar(persons[i].name, colorOf(i), 30.dp)
+                                    Spacer(Modifier.width(10.dp))
+                                    Column(Modifier.weight(1f)) {
+                                        Text(persons[i].name, style = MaterialTheme.typography.titleSmall)
+                                        Text(
+                                            "Pago " + moneyShort(w.pay) +
+                                                (if (items.isNotEmpty()) " · " + items.joinToString(" · ") { "${it.concept} ${moneyShort(it.amount)}" } else ""),
+                                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text(moneyShort(w.pay + items.sumOf { it.amount }), style = MaterialTheme.typography.titleSmall)
                                 }
-                                Text(
-                                    works.joinToString(" · ") { w -> (persons.firstOrNull { it.id == w.personId }?.name ?: "?") + " " + moneyShort(w.pay) },
-                                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            works.forEach { w ->
-                                val i = persons.indexOfFirst { it.id == w.personId }
-                                if (i >= 0) { Avatar(persons[i].name, colorOf(i), 28.dp); Spacer(Modifier.width(4.dp)) }
                             }
                         }
-                        Spacer(Modifier.height(8.dp))
-                        var txt by remember(e) { mutableStateOf(ov[e]?.let { fmtInput(it) } ?: "") }
-                        OutlinedTextField(
-                            txt, { txt = it; vm.setDayExpense(e, it.toAmount()) },
-                            label = { Text("Viático del día (total)") },
-                            placeholder = { Text(fmtInput(def)) },
-                            singleLine = true,
-                            leadingIcon = { Icon(Icons.Rounded.ReceiptLong, null) },
-                            supportingText = {
-                                Text("Entre $n: ${money(total / n)} cada uno" + if (ov[e] == null) " (viático estándar)" else "")
-                            },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.fillMaxWidth()
-                        )
                     }
                 }
             }
-            if (dates.isNotEmpty()) item { TotalCard(vm, days) }
+            if (dates.isNotEmpty()) item { TotalCard(days, ex) }
         }
     }
     sheetDate?.let { d -> DaySheet(vm, d, persons, days.filter { it.date == d.toEpochDay() }) { sheetDate = null } }
@@ -979,11 +998,14 @@ fun PlanillaScreen(vm: MainVM) {
 fun ExportDialog(vm: MainVM, startAll: Boolean, onDismiss: () -> Unit) {
     val ctx = LocalContext.current
     val m by vm.month.collectAsState()
+    val persons by vm.persons.collectAsState()
     var all by remember { mutableStateOf(startAll) }
+    var personId by remember { mutableStateOf<Long?>(persons.singleOrNull()?.id) }   // null = todas
+    val who = persons.firstOrNull { it.id == personId }
     val mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    val fileName = if (all) "Jornadas_historial.xlsx" else "Jornadas_$m.xlsx"
-    val period = if (all) "Todo el historial" else monthTitle(m)
-    val bytes = { vm.buildExport(if (all) null else m, period) }
+    val who0 = who?.name?.replace(Regex("[^A-Za-z0-9ÁÉÍÓÚáéíóúÑñ_-]"), "_") ?: "Jornadas"
+    val fileName = who0 + "_" + (if (all) "historial" else m.toString()) + ".xlsx"
+    val bytes = { vm.buildExport(if (all) null else m, personId) }
 
     val saver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime)) { uri ->
         if (uri != null) {
@@ -1002,19 +1024,28 @@ fun ExportDialog(vm: MainVM, startAll: Boolean, onDismiss: () -> Unit) {
         icon = { Icon(Icons.Rounded.FileDownload, null) },
         title = { Text("Exportar a Excel") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text(
-                    "Un archivo con una hoja por persona (cada día con su pago, viático y total), más un resumen general.",
+                    "Una hoja por cada mes, con cada día, su pago, los viáticos por tipo y los totales del mes.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
+                Text("¿De quién?", style = MaterialTheme.typography.labelLarge)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (persons.size > 1) FilterChip(selected = personId == null, onClick = { personId = null }, label = { Text("Todas") })
+                    persons.forEach { p ->
+                        FilterChip(selected = personId == p.id, onClick = { personId = p.id }, label = { Text(p.name) })
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                Text("Período", style = MaterialTheme.typography.labelLarge)
                 Row(Modifier.fillMaxWidth().clickable { all = false }, verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(selected = !all, onClick = { all = false })
                     Text("Solo " + monthTitle(m))
                 }
                 Row(Modifier.fillMaxWidth().clickable { all = true }, verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(selected = all, onClick = { all = true })
-                    Text("Todo el historial")
+                    Text("Todo el historial (una hoja por mes)")
                 }
             }
         },
@@ -1208,7 +1239,7 @@ fun ImportDialog(vm: MainVM, onDismiss: () -> Unit) {
         title = { Text("Importar desde Excel") },
         text = {
             Text(
-                "Elegí una planilla que exportó esta app. Se cargan los días con su pago y viático, las personas con sus tarifas y los días especiales. " +
+                "Elegí una planilla con el formato de la app (una hoja por mes). Se cargan los días con su pago, los viáticos por tipo, las tarifas de cada persona y los días especiales. " +
                     "Lo que ya existe en esas fechas se actualiza; no se borra nada.",
                 style = MaterialTheme.typography.bodyMedium
             )
@@ -1216,4 +1247,53 @@ fun ImportDialog(vm: MainVM, onDismiss: () -> Unit) {
         confirmButton = { TextButton(onClick = { picker.launch(arrayOf("*/*")) }) { Text("Elegir archivo") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
     )
+}
+
+/* ---------- Tipos de viático ---------- */
+
+@Composable
+fun ConceptsCard(vm: MainVM) {
+    val concepts by vm.concepts.collectAsState()
+    var adding by remember { mutableStateOf(false) }
+    SoftCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.ReceiptLong, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.secondary)
+                Spacer(Modifier.width(8.dp))
+                Text("Tipos de viático", style = MaterialTheme.typography.titleSmall)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Colectivo, Uber, remis… Los viáticos se cargan por día y por persona. El monto habitual se completa solo al agregar ese tipo a un día, y después lo podés cambiar.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            concepts.forEach { c -> ConceptRow(vm, c) }
+            TextButton(onClick = { adding = true }) {
+                Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Agregar tipo de viático")
+            }
+        }
+    }
+    if (adding) NameAmountDialog(
+        title = "Nuevo tipo de viático", nameLabel = "Nombre (ej. Cole línea)", amountLabel = "Monto habitual (opcional)",
+        onDismiss = { adding = false },
+        onSave = { name, amount -> vm.saveConcept(ExpenseConcept(name, amount)); adding = false }
+    )
+}
+
+@Composable
+fun ConceptRow(vm: MainVM, c: ExpenseConcept) {
+    var amt by remember(c.name) { mutableStateOf(fmtInput(c.defaultAmount)) }
+    Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(c.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+        OutlinedTextField(
+            amt, { amt = it; vm.saveConcept(c.copy(defaultAmount = it.toAmount() ?: 0.0)) },
+            singleLine = true, placeholder = { Text("Habitual") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+            modifier = Modifier.width(140.dp)
+        )
+        IconButton(onClick = { vm.deleteConcept(c) }) { Icon(Icons.Rounded.Delete, "Quitar tipo de viático") }
+    }
 }
