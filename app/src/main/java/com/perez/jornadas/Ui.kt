@@ -96,6 +96,7 @@ private fun dateTitle(d: LocalDate) = d.format(DateTimeFormatter.ofPattern("EEEE
 
 /* ---------- Raíz: header, pestañas animadas y pantalla de entrada ---------- */
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun AppRoot(vm: MainVM) {
     val pager = rememberPagerState(pageCount = { 4 })
