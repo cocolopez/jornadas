@@ -20,6 +20,15 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.animation.animateContentSize
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlinx.coroutines.flow.collectLatest
+import kotlin.math.abs
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -92,6 +101,46 @@ private fun String.cap() = replaceFirstChar { it.uppercase() }
 private fun monthTitle(m: YearMonth) = m.month.getDisplayName(TextStyle.FULL, AR).cap() + " " + m.year
 /** Suma de los viáticos de una persona en una lista de viáticos. */
 private fun sumExp(list: List<Expense>, pid: Long): Double = list.filter { it.personId == pid }.sumOf { it.amount }
+/** Entrada suave: la tarjeta aparece subiendo y con fundido, una detrás de otra. */
+@Composable
+private fun Modifier.appear(index: Int): Modifier {
+    val a = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { delay(index * 60L); a.animateTo(1f, tween(380)) }
+    return this.graphicsLayer { alpha = a.value; translationY = (1f - a.value) * 40f }
+}
+
+/** Ícono según el tipo de viático (colectivo, Uber/remis, tren, nafta, comida...). */
+private fun iconForConcept(name: String): ImageVector {
+    val n = name.lowercase()
+    return when {
+        "cole" in n || "bus" in n -> Icons.Rounded.DirectionsBus
+        "uber" in n || "remis" in n || "taxi" in n || "cabify" in n || "didi" in n -> Icons.Rounded.LocalTaxi
+        "tren" in n || "subte" in n || "sube" in n -> Icons.Rounded.Train
+        "nafta" in n || "combust" in n || "gnc" in n -> Icons.Rounded.LocalGasStation
+        "comida" in n || "almuerzo" in n || "cena" in n || "vianda" in n -> Icons.Rounded.Restaurant
+        "auto" in n || "peaje" in n || "cochera" in n -> Icons.Rounded.DirectionsCar
+        else -> Icons.Rounded.ReceiptLong
+    }
+}
+
+/** Resumen en texto para mandar por WhatsApp o mail. */
+private fun summaryText(title: String, persons: List<Person>, days: List<Workday>, ex: List<Expense>): String {
+    val sb = StringBuilder(title).append("\n")
+    persons.forEach { p ->
+        val ws = days.filter { it.personId == p.id }
+        if (ws.isEmpty()) return@forEach
+        val pay = ws.sumOf { it.pay }
+        val mine = ex.filter { it.personId == p.id }
+        val e = mine.sumOf { it.amount }
+        sb.append("\n").append(p.name).append(": ").append(ws.size).append(if (ws.size == 1) " día" else " días").append("\n")
+        sb.append("  Pago: ").append(money(pay)).append("\n")
+        sb.append("  Viáticos: ").append(money(e)).append("\n")
+        mine.groupBy { it.concept }.forEach { (c, l) -> sb.append("    · ").append(c).append(": ").append(money(l.sumOf { it.amount })).append("\n") }
+        sb.append("  Total: ").append(money(pay + e)).append("\n")
+    }
+    sb.append("\nTOTAL: ").append(money(days.sumOf { it.pay } + ex.sumOf { it.amount }))
+    return sb.toString()
+}
 private fun dateTitle(d: LocalDate) = d.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM yyyy", AR)).cap()
 
 /* ---------- Raíz: header, pestañas animadas y pantalla de entrada ---------- */
@@ -101,8 +150,17 @@ private fun dateTitle(d: LocalDate) = d.format(DateTimeFormatter.ofPattern("EEEE
 fun AppRoot(vm: MainVM) {
     val pager = rememberPagerState(pageCount = { 4 })
     val scope = rememberCoroutineScope()
+    val snackbar = remember { SnackbarHostState() }
     var splash by rememberSaveable { mutableStateOf(true) }
     LaunchedEffect(Unit) { delay(1500); splash = false }
+    // Cuando se borra algo aparece un aviso con "Deshacer"
+    LaunchedEffect(Unit) {
+        vm.undoOffers.collectLatest { msg ->
+            snackbar.currentSnackbarData?.dismiss()
+            val r = snackbar.showSnackbar(msg, actionLabel = "Deshacer", duration = SnackbarDuration.Long)
+            if (r == SnackbarResult.ActionPerformed) vm.undo()
+        }
+    }
 
     val tabs = listOf(
         Triple("Calendario", Icons.Rounded.CalendarMonth, "Marcá tus días de trabajo"),
@@ -113,13 +171,19 @@ fun AppRoot(vm: MainVM) {
     Box(Modifier.fillMaxSize()) {
         Scaffold(
             topBar = { AppHeader(tabs[pager.currentPage].third) },
+            snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
                 NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                     tabs.forEachIndexed { i, t ->
+                        val sel = pager.currentPage == i
+                        val sc by animateFloatAsState(
+                            if (sel) 1.18f else 1f, spring(dampingRatio = 0.5f, stiffness = 400f), label = "tabIcon"
+                        )
                         NavigationBarItem(
-                            selected = pager.currentPage == i,
+                            selected = sel,
                             onClick = { scope.launch { pager.animateScrollToPage(i) } },
-                            icon = { Icon(t.second, null) }, label = { Text(t.first) },
+                            icon = { Icon(t.second, null, Modifier.graphicsLayer { scaleX = sc; scaleY = sc }) },
+                            label = { Text(t.first) },
                             colors = NavigationBarItemDefaults.colors(
                                 indicatorColor = MaterialTheme.colorScheme.primaryContainer,
                                 selectedIconColor = MaterialTheme.colorScheme.primary,
@@ -131,11 +195,21 @@ fun AppRoot(vm: MainVM) {
             }
         ) { pad ->
             HorizontalPager(state = pager, modifier = Modifier.padding(pad).fillMaxSize()) { page ->
-                when (page) {
-                    0 -> CalendarScreen(vm)
-                    1 -> PlanillaScreen(vm)
-                    2 -> SummaryScreen(vm)
-                    else -> PeopleScreen(vm)
+                // Al deslizar, la página que sale se achica y se desvanece un poco
+                Box(
+                    Modifier.fillMaxSize().graphicsLayer {
+                        val off = abs(pager.getOffsetFractionForPage(page)).coerceIn(0f, 1f)
+                        alpha = 1f - 0.4f * off
+                        scaleX = 1f - 0.05f * off
+                        scaleY = 1f - 0.05f * off
+                    }
+                ) {
+                    when (page) {
+                        0 -> CalendarScreen(vm)
+                        1 -> PlanillaScreen(vm)
+                        2 -> SummaryScreen(vm)
+                        else -> PeopleScreen(vm)
+                    }
                 }
             }
         }
@@ -173,6 +247,7 @@ fun SoftCard(modifier: Modifier = Modifier, content: @Composable ColumnScope.() 
         modifier = modifier, shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
         content = content
     )
 }
@@ -317,6 +392,7 @@ fun CalendarScreen(vm: MainVM) {
     val specials by vm.specials.collectAsState()
     val ex by vm.expenses.collectAsState()
     var sheetDate by remember { mutableStateOf<LocalDate?>(null) }
+    val haptic = LocalHapticFeedback.current
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -329,9 +405,9 @@ fun CalendarScreen(vm: MainVM) {
             }
             MonthHeader(vm)
             Row(Modifier.fillMaxWidth()) {
-                listOf("L", "M", "M", "J", "V", "S", "D").forEach {
-                    Text(it, Modifier.weight(1f), textAlign = TextAlign.Center, fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                listOf("L", "M", "M", "J", "V", "S", "D").forEachIndexed { k, letter ->
+                    Text(letter, Modifier.weight(1f), textAlign = TextAlign.Center, fontWeight = FontWeight.Bold,
+                        color = if (k >= 5) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
             AnimatedContent(
@@ -356,8 +432,14 @@ fun CalendarScreen(vm: MainVM) {
                                     val e = d.toEpochDay()
                                     DayCell(
                                         d, persons, days.filter { it.date == e }, e in selected, specials.any { it.matches(d) }, Modifier.weight(1f),
-                                        onClick = { if (selecting) vm.toggleSelected(e) else sheetDate = d },
-                                        onLongClick = { if (selecting) vm.toggleSelected(e) else vm.startSelecting(e) }
+                                        onClick = {
+                                            if (selecting) { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); vm.toggleSelected(e) }
+                                            else sheetDate = d
+                                        },
+                                        onLongClick = {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            if (selecting) vm.toggleSelected(e) else vm.startSelecting(e)
+                                        }
                                     )
                                 } else Spacer(Modifier.weight(1f).height(58.dp))
                             }
@@ -374,7 +456,7 @@ fun CalendarScreen(vm: MainVM) {
                 val ws = days.filter { it.personId == p.id }
                 PersonTotalCard(
                     p.name, colorOf(i), ws.size,
-                    ws.sumOf { it.pay }, sumExp(ex, p.id)
+                    ws.sumOf { it.pay }, sumExp(ex, p.id), Modifier.appear(i)
                 )
                 Spacer(Modifier.height(10.dp))
             }
@@ -401,15 +483,30 @@ fun DayCell(
     val has = works.isNotEmpty()
     val isToday = date == LocalDate.now()
     val cs = MaterialTheme.colorScheme
-    val bg by animateColorAsState(
-        when { selected -> cs.secondaryContainer; has -> cs.primaryContainer; else -> cs.surfaceContainer },
-        tween(250), label = "cellBg"
+    val src = remember { MutableInteractionSource() }
+    val pressed by src.collectIsPressedAsState()
+    // Rebota al apretar y queda un poquito más chica cuando está elegida
+    val scale by animateFloatAsState(
+        when { pressed -> 0.92f; selected -> 0.96f; else -> 1f },
+        spring(dampingRatio = 0.55f, stiffness = 600f), label = "cellScale"
     )
+    // Si va una sola persona la celda toma su color; si van varias, el color de la marca
+    val soloIdx = if (works.size == 1) persons.indexOfFirst { it.id == works[0].personId } else -1
+    val tint = when {
+        selected -> cs.secondaryContainer
+        soloIdx >= 0 -> colorOf(soloIdx).copy(alpha = 0.26f).compositeOver(cs.surfaceContainer)
+        has -> cs.primaryContainer
+        else -> cs.surfaceContainer
+    }
+    val bg by animateColorAsState(tint, tween(250), label = "cellBg")
     val shape = RoundedCornerShape(14.dp)
     Column(
-        modifier.height(58.dp).padding(2.dp).clip(shape).background(bg)
+        modifier.height(58.dp).padding(2.dp)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(shape).background(bg)
             .then(if (selected) Modifier.border(2.dp, cs.secondary, shape) else Modifier)
-            .combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(vertical = 5.dp),
+            .combinedClickable(interactionSource = src, indication = LocalIndication.current, onClick = onClick, onLongClick = onLongClick)
+            .padding(vertical = 5.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -514,7 +611,8 @@ fun SelectionPanel(vm: MainVM, persons: List<Person>, month: YearMonth, selected
                                     concept = if (concept == c.name) null else c.name
                                     if (concept != null && c.defaultAmount > 0.0) exp = fmtInput(c.defaultAmount)
                                 },
-                                label = { Text(c.name) }
+                                label = { Text(c.name) },
+                                leadingIcon = { Icon(iconForConcept(c.name), null, Modifier.size(18.dp)) }
                             )
                         }
                     }
@@ -573,10 +671,10 @@ fun SelectionPanel(vm: MainVM, persons: List<Person>, month: YearMonth, selected
 }
 
 @Composable
-fun TotalCard(days: List<Workday>, expenses: List<Expense>, title: String = "Total del mes") {
+fun TotalCard(days: List<Workday>, expenses: List<Expense>, title: String = "Total del mes", modifier: Modifier = Modifier) {
     val pay = days.sumOf { it.pay }
     val exp = expenses.sumOf { it.amount }
-    Column(Modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(BrandBrush).padding(20.dp)) {
+    Column(modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(BrandBrush).padding(20.dp)) {
         Text(title, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelLarge)
         Text(animatedMoney(pay + exp), color = Color.White, style = MaterialTheme.typography.headlineLarge)
         Spacer(Modifier.height(14.dp))
@@ -640,7 +738,7 @@ fun PersonDayRow(vm: MainVM, date: LocalDate, p: Person, color: Color, w: Workda
             var pay by remember(w.id) { mutableStateOf(fmtInput(w.pay)) }
             var note by remember(w.id) { mutableStateOf(w.note) }
             fun save() = vm.saveWorkday(w.copy(pay = pay.toAmount() ?: 0.0, note = note))
-            Column(Modifier.padding(start = 12.dp, bottom = 10.dp)) {
+            Column(Modifier.animateContentSize().padding(start = 12.dp, bottom = 10.dp)) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(pay, { pay = it; save() }, label = { Text("Pago del día") }, singleLine = true,
                         leadingIcon = { Icon(Icons.Rounded.Payments, null) },
@@ -658,7 +756,11 @@ fun PersonDayRow(vm: MainVM, date: LocalDate, p: Person, color: Color, w: Workda
                 items.forEach { ex -> ExpenseRow(vm, ex) }
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     concepts.forEach { c ->
-                        AssistChip(onClick = { vm.addExpense(p.id, w.date, c.name, c.defaultAmount) }, label = { Text("+ ${c.name}") })
+                        AssistChip(
+                            onClick = { vm.addExpense(p.id, w.date, c.name, c.defaultAmount) },
+                            label = { Text("+ ${c.name}") },
+                            leadingIcon = { Icon(iconForConcept(c.name), null, Modifier.size(18.dp)) }
+                        )
                     }
                     AssistChip(onClick = { other = true }, label = { Text("+ Otro") })
                 }
@@ -677,6 +779,8 @@ fun PersonDayRow(vm: MainVM, date: LocalDate, p: Person, color: Color, w: Workda
 fun ExpenseRow(vm: MainVM, ex: Expense) {
     var amt by remember(ex.id) { mutableStateOf(fmtInput(ex.amount)) }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Icon(iconForConcept(ex.concept), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.secondary)
+        Spacer(Modifier.width(8.dp))
         Text(ex.concept, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
         OutlinedTextField(
             amt, { amt = it; vm.saveExpense(ex.copy(amount = it.toAmount() ?: 0.0)) },
@@ -726,6 +830,7 @@ fun SummaryScreen(vm: MainVM) {
     val monthEx by vm.expenses.collectAsState()
     val allEx by vm.allExpenses.collectAsState()
     var all by rememberSaveable { mutableStateOf(false) }
+    val ctx = LocalContext.current
     var export by remember { mutableStateOf(false) }
     var showImport by remember { mutableStateOf(false) }
     val days = if (all) allDays else monthDays
@@ -736,6 +841,15 @@ fun SummaryScreen(vm: MainVM) {
             FilterChip(selected = !all, onClick = { all = false }, label = { Text("Este mes") })
             Spacer(Modifier.width(8.dp))
             FilterChip(selected = all, onClick = { all = true }, label = { Text("Todo el historial") })
+            Spacer(Modifier.weight(1f))
+            IconButton(onClick = {
+                val title = if (all) "Resumen de todos los días" else "Resumen de " + monthTitle(vm.month.value)
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, summaryText(title, persons, days, ex))
+                }
+                ctx.startActivity(Intent.createChooser(send, "Compartir resumen"))
+            }) { Icon(Icons.Rounded.Share, "Compartir resumen") }
         }
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -751,13 +865,13 @@ fun SummaryScreen(vm: MainVM) {
             }
         }
         if (!all) MonthHeader(vm) else Spacer(Modifier.height(12.dp))
-        TotalCard(days, ex, if (all) "Total de todos los días" else "Total del mes")
+        TotalCard(days, ex, if (all) "Total de todos los días" else "Total del mes", Modifier.appear(0))
         Spacer(Modifier.height(16.dp))
         persons.forEachIndexed { i, p ->
             val ws = days.filter { it.personId == p.id }
             val pay = ws.sumOf { it.pay }
             val exp = sumExp(ex, p.id)
-            SoftCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+            SoftCard(Modifier.fillMaxWidth().padding(bottom = 12.dp).appear(i + 1)) {
                 Column(Modifier.padding(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Avatar(p.name, colorOf(i), 46.dp)
@@ -781,7 +895,7 @@ fun SummaryScreen(vm: MainVM) {
                         .map { it.key to it.value.sumOf { e -> e.amount } }.sortedByDescending { it.second }
                     if (byConcept.isNotEmpty()) {
                         Spacer(Modifier.height(8.dp))
-                        byConcept.forEach { (c, v) -> Line(c, money(v)) }
+                        byConcept.forEach { (c, v) -> Line(c, money(v), icon = iconForConcept(c)) }
                     }
                     if (all && ws.isNotEmpty()) {
                         HorizontalDivider(Modifier.padding(vertical = 12.dp))
@@ -806,6 +920,7 @@ fun SummaryScreen(vm: MainVM) {
 
 /* ---------- Personas ---------- */
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PeopleScreen(vm: MainVM) {
     val persons by vm.persons.collectAsState()
@@ -828,7 +943,7 @@ fun PeopleScreen(vm: MainVM) {
             items(persons, key = { it.id }) { p ->
                 val i = persons.indexOf(p)
                 val rates = p.weekdayRates().mapIndexedNotNull { k, r -> r?.let { "${DOW[k]} ${moneyShort(it)}" } }
-                SoftCard(Modifier.fillMaxWidth()) {
+                SoftCard(Modifier.fillMaxWidth().animateItemPlacement()) {
                     Row(Modifier.padding(start = 16.dp, top = 12.dp, bottom = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                         Avatar(p.name, colorOf(i), 48.dp)
                         Spacer(Modifier.width(14.dp))
@@ -934,6 +1049,7 @@ fun PersonDialog(p: Person?, onDismiss: () -> Unit, onSave: (Person, Boolean) ->
 
 /* ---------- Planilla: cada día con su pago y su viático editable ---------- */
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun PlanillaScreen(vm: MainVM) {
     val persons by vm.persons.collectAsState()
@@ -945,6 +1061,9 @@ fun PlanillaScreen(vm: MainVM) {
 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { MonthHeader(vm) }
+        AnimatedVisibility(visible = days.isNotEmpty()) {
+            CompactTotal(days, ex, Modifier.padding(horizontal = 16.dp).padding(bottom = 10.dp))
+        }
         LazyColumn(
             Modifier.weight(1f), contentPadding = PaddingValues(16.dp, 0.dp, 16.dp, 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -960,7 +1079,7 @@ fun PlanillaScreen(vm: MainVM) {
             items(dates, key = { it }) { e ->
                 val d = LocalDate.ofEpochDay(e)
                 val works = days.filter { it.date == e }
-                SoftCard(Modifier.fillMaxWidth()) {
+                SoftCard(Modifier.fillMaxWidth().animateItemPlacement()) {
                     Column(Modifier.clickable { sheetDate = d }.padding(14.dp)) {
                         Text(d.format(DateTimeFormatter.ofPattern("EEEE d 'de' MMMM", AR)).cap(), style = MaterialTheme.typography.titleSmall)
                         specials.firstOrNull { it.matches(d) }?.let { sp ->
@@ -989,7 +1108,6 @@ fun PlanillaScreen(vm: MainVM) {
                     }
                 }
             }
-            if (dates.isNotEmpty()) item { TotalCard(days, ex) }
         }
     }
     sheetDate?.let { d -> DaySheet(vm, d, persons, days.filter { it.date == d.toEpochDay() }) { sheetDate = null } }
@@ -1288,6 +1406,8 @@ fun ConceptsCard(vm: MainVM) {
 fun ConceptRow(vm: MainVM, c: ExpenseConcept) {
     var amt by remember(c.name) { mutableStateOf(fmtInput(c.defaultAmount)) }
     Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(iconForConcept(c.name), null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.secondary)
+        Spacer(Modifier.width(8.dp))
         Text(c.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
         OutlinedTextField(
             amt, { amt = it; vm.saveConcept(c.copy(defaultAmount = it.toAmount() ?: 0.0)) },
@@ -1296,5 +1416,24 @@ fun ConceptRow(vm: MainVM, c: ExpenseConcept) {
             modifier = Modifier.width(140.dp)
         )
         IconButton(onClick = { vm.deleteConcept(c) }) { Icon(Icons.Rounded.Delete, "Quitar tipo de viático") }
+    }
+}
+
+/** Total del mes en una sola línea, para dejarlo siempre a la vista arriba de la lista. */
+@Composable
+fun CompactTotal(days: List<Workday>, expenses: List<Expense>, modifier: Modifier = Modifier) {
+    val pay = days.sumOf { it.pay }
+    val exp = expenses.sumOf { it.amount }
+    Surface(modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.primaryContainer) {
+        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Total del mes", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                Text(
+                    "Pago " + moneyShort(pay) + " · Viáticos " + moneyShort(exp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                )
+            }
+            Text(animatedMoney(pay + exp), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
+        }
     }
 }

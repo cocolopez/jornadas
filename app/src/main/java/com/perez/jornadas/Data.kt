@@ -105,6 +105,9 @@ interface AppDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertExpense(e: Expense)
     @Insert suspend fun insertExpenses(list: List<Expense>)
     @Delete suspend fun deleteExpense(e: Expense)
+    @Query("SELECT * FROM expense WHERE date IN (:dates)") suspend fun expensesOn(dates: List<Long>): List<Expense>
+    @Query("SELECT * FROM expense WHERE personId = :pid AND date IN (:dates)") suspend fun expensesOf(pid: Long, dates: List<Long>): List<Expense>
+    @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsertExpenses(list: List<Expense>)
     @Query("DELETE FROM expense WHERE date IN (:dates)") suspend fun deleteExpensesOn(dates: List<Long>)
     @Query("DELETE FROM expense WHERE personId = :pid AND date IN (:dates)") suspend fun deleteExpensesOf(pid: Long, dates: List<Long>)
     @Query("DELETE FROM expense WHERE personId = :pid AND date = :date") suspend fun deleteExpensesOfDay(pid: Long, date: Long)
@@ -190,6 +193,21 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val allWorkdays = dao.allWorkdays().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
+    // ----- Deshacer: lo último que se borró se puede recuperar desde el aviso -----
+    private val undoFlow = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val undoOffers: SharedFlow<String> = undoFlow.asSharedFlow()
+    private var undoWork: List<Workday> = emptyList()
+    private var undoExp: List<Expense> = emptyList()
+    private fun offerUndo(message: String, ws: List<Workday>, ex: List<Expense>) {
+        undoWork = ws; undoExp = ex
+        undoFlow.tryEmit(message)
+    }
+    fun undo() = viewModelScope.launch {
+        if (undoWork.isNotEmpty()) dao.upsertWorkdays(undoWork)
+        if (undoExp.isNotEmpty()) dao.upsertExpenses(undoExp)
+        undoWork = emptyList(); undoExp = emptyList()
+    }
+
     // ----- Viáticos por persona y día, con concepto -----
     val expenses = month.flatMapLatest { m ->
         dao.expenses(m.atDay(1).toEpochDay(), m.atEndOfMonth().toEpochDay())
@@ -206,7 +224,10 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         dao.upsertExpense(Expense(personId = personId, date = date, concept = known?.name ?: name, amount = amount))
     }
     fun saveExpense(e: Expense) = viewModelScope.launch { dao.upsertExpense(e) }
-    fun deleteExpense(e: Expense) = viewModelScope.launch { dao.deleteExpense(e) }
+    fun deleteExpense(e: Expense) = viewModelScope.launch {
+        dao.deleteExpense(e)
+        offerUndo("Viático quitado", emptyList(), listOf(e))
+    }
     fun saveConcept(c: ExpenseConcept) = viewModelScope.launch {
         if (c.name.isNotBlank()) dao.upsertConcept(c.copy(name = c.name.trim()))
     }
@@ -420,23 +441,36 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     /** Borra todos los viáticos de las personas elegidas en los días elegidos. */
     fun clearExpensesOnSelected() = viewModelScope.launch {
         val days = selected.value.toList()
-        for (pid in assignees.value) dao.deleteExpensesOf(pid, days)
+        val gone = ArrayList<Expense>()
+        for (pid in assignees.value) {
+            gone += dao.expensesOf(pid, days)
+            dao.deleteExpensesOf(pid, days)
+        }
+        if (gone.isNotEmpty()) offerUndo("Viáticos quitados", emptyList(), gone)
     }
 
     /** Borra a todas las personas de los días elegidos (y sus viáticos). */
     fun clearSelectedDays() = viewModelScope.launch {
         val days = selected.value.toList()
         if (days.isEmpty()) return@launch
+        val ws = dao.workdaysOn(days)
+        val ex = dao.expensesOn(days)
         dao.deleteWorkdaysOn(days)
         dao.deleteExpensesOn(days)
+        if (ws.isNotEmpty() || ex.isNotEmpty()) offerUndo(if (days.size == 1) "Se borró el día" else "Se borraron ${days.size} días", ws, ex)
     }
 
     fun unassign() = viewModelScope.launch {
         val people = persons.value.filter { it.id in assignees.value }
-        for (d in selected.value) for (p in people) {
+        val days = selected.value.toList()
+        val ids = people.map { it.id }.toSet()
+        val ws = dao.workdaysOn(days).filter { it.personId in ids }
+        val ex = ids.flatMap { dao.expensesOf(it, days) }
+        for (d in days) for (p in people) {
             dao.deleteWorkday(p.id, d)
             dao.deleteExpensesOfDay(p.id, d)
         }
+        if (ws.isNotEmpty()) offerUndo("Se quitó a " + people.joinToString { it.name }, ws, ex)
     }
 
     init { viewModelScope.launch { seedOnce(); seedConcepts() } }
@@ -470,8 +504,12 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     fun toggle(p: Person, date: LocalDate, on: Boolean) = viewModelScope.launch {
         if (on) dao.upsertWorkday(Workday(personId = p.id, date = date.toEpochDay(), pay = payOf(p, date), expenses = 0.0))
         else {
-            dao.deleteWorkday(p.id, date.toEpochDay())
-            dao.deleteExpensesOfDay(p.id, date.toEpochDay())
+            val d = date.toEpochDay()
+            val ws = dao.workdaysOn(listOf(d)).filter { it.personId == p.id }
+            val ex = dao.expensesOf(p.id, listOf(d))
+            dao.deleteWorkday(p.id, d)
+            dao.deleteExpensesOfDay(p.id, d)
+            if (ws.isNotEmpty()) offerUndo("Se quitó a ${p.name}", ws, ex)
         }
     }
 
