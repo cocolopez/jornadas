@@ -10,7 +10,6 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
-import org.json.JSONObject
 import java.time.LocalDate
 import java.time.YearMonth
 
@@ -79,6 +78,9 @@ data class SpecialDay(
     val year: Int = 0,
     val multiplier: Double = 2.0
 )
+/** Aviso que se muestra abajo; si undoable, trae el botón "Deshacer". */
+data class Notice(val text: String, val undoable: Boolean)
+
 fun SpecialDay.matches(d: LocalDate): Boolean = d.monthValue == month && d.dayOfMonth == day && (year == 0 || d.year == year)
 
 @Dao
@@ -193,19 +195,19 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val allWorkdays = dao.allWorkdays().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
-    // ----- Deshacer: lo último que se borró se puede recuperar desde el aviso -----
-    private val undoFlow = MutableSharedFlow<String>(extraBufferCapacity = 1)
-    val undoOffers: SharedFlow<String> = undoFlow.asSharedFlow()
-    private var undoWork: List<Workday> = emptyList()
-    private var undoExp: List<Expense> = emptyList()
-    private fun offerUndo(message: String, ws: List<Workday>, ex: List<Expense>) {
-        undoWork = ws; undoExp = ex
-        undoFlow.tryEmit(message)
+    // ----- Avisos y Deshacer: lo último que se hizo se puede revertir desde el aviso -----
+    private val noticeFlow = MutableSharedFlow<Notice>(extraBufferCapacity = 4)
+    val notices: SharedFlow<Notice> = noticeFlow.asSharedFlow()
+    private var undoAction: (suspend () -> Unit)? = null
+    private fun offerUndo(message: String, action: suspend () -> Unit) {
+        undoAction = action
+        noticeFlow.tryEmit(Notice(message, true))
     }
+    private fun info(message: String) { noticeFlow.tryEmit(Notice(message, false)) }
     fun undo() = viewModelScope.launch {
-        if (undoWork.isNotEmpty()) dao.upsertWorkdays(undoWork)
-        if (undoExp.isNotEmpty()) dao.upsertExpenses(undoExp)
-        undoWork = emptyList(); undoExp = emptyList()
+        val a = undoAction
+        undoAction = null
+        a?.invoke()
     }
 
     // ----- Viáticos por persona y día, con concepto -----
@@ -226,7 +228,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     fun saveExpense(e: Expense) = viewModelScope.launch { dao.upsertExpense(e) }
     fun deleteExpense(e: Expense) = viewModelScope.launch {
         dao.deleteExpense(e)
-        offerUndo("Viático quitado", emptyList(), listOf(e))
+        offerUndo("Viático quitado") { dao.upsertExpenses(listOf(e)) }
     }
     fun saveConcept(c: ExpenseConcept) = viewModelScope.launch {
         if (c.name.isNotBlank()) dao.upsertConcept(c.copy(name = c.name.trim()))
@@ -423,30 +425,12 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         dao.upsertWorkdays(out)
     }
 
-    /** Cambia solo el pago de las personas elegidas en los días elegidos donde ya van. */
-    fun setPayOnExisting(pay: Double) = viewModelScope.launch {
-        val ids = assignees.value
-        val list = dao.workdaysOn(selected.value.toList()).filter { it.personId in ids }.map { it.copy(pay = pay) }
-        if (list.isNotEmpty()) dao.upsertWorkdays(list)
-    }
-
     /** Agrega un viático (concepto + monto) a cada persona elegida en cada día elegido donde ya va. */
     fun addExpenseToSelected(concept: String, amount: Double) = viewModelScope.launch {
         val ids = assignees.value
         val list = dao.workdaysOn(selected.value.toList()).filter { it.personId in ids }
             .map { Expense(personId = it.personId, date = it.date, concept = concept, amount = amount) }
         if (list.isNotEmpty()) dao.insertExpenses(list)
-    }
-
-    /** Borra todos los viáticos de las personas elegidas en los días elegidos. */
-    fun clearExpensesOnSelected() = viewModelScope.launch {
-        val days = selected.value.toList()
-        val gone = ArrayList<Expense>()
-        for (pid in assignees.value) {
-            gone += dao.expensesOf(pid, days)
-            dao.deleteExpensesOf(pid, days)
-        }
-        if (gone.isNotEmpty()) offerUndo("Viáticos quitados", emptyList(), gone)
     }
 
     /** Borra a todas las personas de los días elegidos (y sus viáticos). */
@@ -457,7 +441,48 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         val ex = dao.expensesOn(days)
         dao.deleteWorkdaysOn(days)
         dao.deleteExpensesOn(days)
-        if (ws.isNotEmpty() || ex.isNotEmpty()) offerUndo(if (days.size == 1) "Se borró el día" else "Se borraron ${days.size} días", ws, ex)
+        if (ws.isNotEmpty() || ex.isNotEmpty()) {
+            offerUndo(if (days.size == 1) "Se borró el día" else "Se borraron ${days.size} días") {
+                if (ws.isNotEmpty()) dao.upsertWorkdays(ws)
+                if (ex.isNotEmpty()) dao.upsertExpenses(ex)
+            }
+        }
+    }
+
+    /**
+     * Copia a los días indicados lo que había 7 días antes: quién fue, la nota y los viáticos.
+     * El pago se calcula con la tarifa y los días especiales de la fecha nueva. No pisa lo que ya está cargado.
+     */
+    fun repeatPreviousWeek(targets: List<Long>) = viewModelScope.launch {
+        if (targets.isEmpty()) return@launch
+        val srcWork = dao.workdaysOn(targets.map { it - 7 })
+        val dstWork = dao.workdaysOn(targets)
+        val srcExp = dao.expensesOn(targets.map { it - 7 })
+        val byId = persons.value.associateBy { it.id }
+        val newWork = ArrayList<Workday>()
+        val newExp = ArrayList<Expense>()
+        for (w in srcWork) {
+            val target = w.date + 7
+            if (target !in targets) continue
+            val p = byId[w.personId] ?: continue
+            if (dstWork.any { it.personId == w.personId && it.date == target }) continue
+            newWork += Workday(personId = p.id, date = target, pay = payOf(p, LocalDate.ofEpochDay(target)), expenses = 0.0, note = w.note)
+            srcExp.filter { it.personId == w.personId && it.date == w.date }.forEach {
+                newExp += Expense(personId = p.id, date = target, concept = it.concept, amount = it.amount)
+            }
+        }
+        if (newWork.isEmpty()) {
+            info("No había nada para copiar de la semana anterior")
+            return@launch
+        }
+        dao.upsertWorkdays(newWork)
+        if (newExp.isNotEmpty()) dao.insertExpenses(newExp)
+        offerUndo("Se copiaron ${newWork.size} días de la semana anterior") {
+            for (w in newWork) {
+                dao.deleteWorkday(w.personId, w.date)
+                dao.deleteExpensesOfDay(w.personId, w.date)
+            }
+        }
     }
 
     fun unassign() = viewModelScope.launch {
@@ -470,27 +495,15 @@ class MainVM(app: Application) : AndroidViewModel(app) {
             dao.deleteWorkday(p.id, d)
             dao.deleteExpensesOfDay(p.id, d)
         }
-        if (ws.isNotEmpty()) offerUndo("Se quitó a " + people.joinToString { it.name }, ws, ex)
-    }
-
-    init { viewModelScope.launch { seedOnce(); seedConcepts() } }
-
-    /** Primera vez que se abre la app: carga los días del Excel (Perez2023.xlsx). No cambia el mes que se muestra. */
-    private suspend fun seedOnce() {
-        if (prefs.getBoolean("seeded", false)) return
-        if (dao.personCount() == 0) {
-            val text = getApplication<Application>().assets.open("seed.json").bufferedReader().readText()
-            val json = JSONObject(text)
-            for (name in json.keys()) {
-                val pid = dao.insertPerson(Person(name = name))
-                val arr = json.getJSONArray(name)
-                dao.insertWorkdays((0 until arr.length()).map {
-                    Workday(personId = pid, date = LocalDate.parse(arr.getString(it)).toEpochDay(), pay = 0.0, expenses = 0.0)
-                })
+        if (ws.isNotEmpty()) {
+            offerUndo("Se quitó a " + people.joinToString { it.name }) {
+                dao.upsertWorkdays(ws)
+                if (ex.isNotEmpty()) dao.upsertExpenses(ex)
             }
         }
-        prefs.edit().putBoolean("seeded", true).apply()
     }
+
+    init { viewModelScope.launch { seedConcepts() } }
 
     /** Tipos de viático de arranque (el monto habitual lo ponés vos en la pestaña Personas). */
     private suspend fun seedConcepts() {
@@ -509,7 +522,12 @@ class MainVM(app: Application) : AndroidViewModel(app) {
             val ex = dao.expensesOf(p.id, listOf(d))
             dao.deleteWorkday(p.id, d)
             dao.deleteExpensesOfDay(p.id, d)
-            if (ws.isNotEmpty()) offerUndo("Se quitó a ${p.name}", ws, ex)
+            if (ws.isNotEmpty()) {
+                offerUndo("Se quitó a ${p.name}") {
+                    dao.upsertWorkdays(ws)
+                    if (ex.isNotEmpty()) dao.upsertExpenses(ex)
+                }
+            }
         }
     }
 

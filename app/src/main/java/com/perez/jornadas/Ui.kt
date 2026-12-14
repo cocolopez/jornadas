@@ -155,9 +155,13 @@ fun AppRoot(vm: MainVM) {
     LaunchedEffect(Unit) { delay(1500); splash = false }
     // Cuando se borra algo aparece un aviso con "Deshacer"
     LaunchedEffect(Unit) {
-        vm.undoOffers.collectLatest { msg ->
+        vm.notices.collectLatest { n ->
             snackbar.currentSnackbarData?.dismiss()
-            val r = snackbar.showSnackbar(msg, actionLabel = "Deshacer", duration = SnackbarDuration.Long)
+            val r = snackbar.showSnackbar(
+                n.text,
+                actionLabel = if (n.undoable) "Deshacer" else null,
+                duration = if (n.undoable) SnackbarDuration.Long else SnackbarDuration.Short
+            )
             if (r == SnackbarResult.ActionPerformed) vm.undo()
         }
     }
@@ -205,7 +209,7 @@ fun AppRoot(vm: MainVM) {
                     }
                 ) {
                     when (page) {
-                        0 -> CalendarScreen(vm)
+                        0 -> CalendarScreen(vm) { scope.launch { pager.animateScrollToPage(3) } }
                         1 -> PlanillaScreen(vm)
                         2 -> SummaryScreen(vm)
                         else -> PeopleScreen(vm)
@@ -382,7 +386,7 @@ fun MonthPicker(current: YearMonth, onDismiss: () -> Unit, onPick: (YearMonth) -
 /* ---------- Calendario ---------- */
 
 @Composable
-fun CalendarScreen(vm: MainVM) {
+fun CalendarScreen(vm: MainVM, onGoToPeople: () -> Unit) {
     val m by vm.month.collectAsState()
     val persons by vm.persons.collectAsState()
     val days by vm.workdays.collectAsState()
@@ -396,11 +400,50 @@ fun CalendarScreen(vm: MainVM) {
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp)) {
+            if (persons.isEmpty()) {
+                SoftCard(Modifier.fillMaxWidth().padding(bottom = 12.dp)) {
+                    Column(Modifier.padding(20.dp).fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Rounded.Group, null, Modifier.size(44.dp), tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.height(8.dp))
+                        Text("¡Bienvenido!", style = MaterialTheme.typography.titleMedium)
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Primero agregá a las personas que trabajan, con su pago por día. Después marcás los días acá.",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = onGoToPeople) {
+                            Icon(Icons.Rounded.PersonAdd, null, Modifier.size(18.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text("Agregar personas")
+                        }
+                    }
+                }
+            }
             AnimatedVisibility(visible = !selecting) {
-                OutlinedButton(onClick = { vm.startSelecting(null) }, modifier = Modifier.fillMaxWidth()) {
-                    Icon(Icons.Rounded.SelectAll, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Seleccionar varios días")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = { vm.startSelecting(null) }, modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 10.dp)
+                    ) {
+                        Icon(Icons.Rounded.SelectAll, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Elegir días", maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            // La semana de hoy (lunes a domingo) repite lo que había la semana anterior
+                            val t = LocalDate.now()
+                            val monday = t.minusDays((t.dayOfWeek.value - 1).toLong())
+                            vm.repeatPreviousWeek((0..6).map { monday.plusDays(it.toLong()).toEpochDay() })
+                        },
+                        modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 10.dp)
+                    ) {
+                        Icon(Icons.Rounded.Repeat, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Repetir semana", maxLines = 1)
+                    }
                 }
             }
             MonthHeader(vm)
@@ -538,7 +581,7 @@ fun DayCell(
 @Composable
 fun SelectionPanel(vm: MainVM, persons: List<Person>, month: YearMonth, selected: Set<Long>, assignees: Set<Long>) {
     val concepts by vm.concepts.collectAsState()
-    var showAmounts by remember { mutableStateOf(false) }
+    var more by remember { mutableStateOf(false) }
     var pay by remember { mutableStateOf("") }
     var exp by remember { mutableStateOf("") }
     var concept by remember { mutableStateOf<String?>(null) }
@@ -555,21 +598,18 @@ fun SelectionPanel(vm: MainVM, persons: List<Person>, month: YearMonth, selected
             Modifier.fillMaxWidth().heightIn(max = 470.dp).verticalScroll(rememberScrollState()).padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            // Paso 1: qué días
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (selected.isEmpty()) "Tocá los días para elegirlos" else "${selected.size} días elegidos",
+                    if (selected.isEmpty()) "Tocá los días" else "${selected.size} días elegidos",
                     Modifier.weight(1f), style = MaterialTheme.typography.titleMedium
                 )
+                TextButton(onClick = { vm.setSelected(monthDays.map { it.toEpochDay() }.toSet()) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Todo el mes") }
+                TextButton(onClick = { vm.setSelected(emptySet()) }, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("Ninguno") }
                 IconButton(onClick = { vm.exitSelecting() }) { Icon(Icons.Rounded.Close, "Salir de la selección") }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AssistChip(onClick = { vm.setSelected(monthDays.filter { it.dayOfWeek.value <= 5 }.map { it.toEpochDay() }.toSet()) }, label = { Text("Lun a Vie") })
-                AssistChip(onClick = { vm.setSelected(monthDays.filter { it.dayOfWeek.value >= 6 }.map { it.toEpochDay() }.toSet()) }, label = { Text("Sáb y Dom") })
-                AssistChip(onClick = { vm.setSelected(monthDays.map { it.toEpochDay() }.toSet()) }, label = { Text("Todo el mes") })
-                AssistChip(onClick = { vm.setSelected(emptySet()) }, label = { Text("Ninguno") })
-            }
-            Text("Todos los…", style = MaterialTheme.typography.labelLarge)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Todos los", style = MaterialTheme.typography.labelLarge, modifier = Modifier.align(Alignment.CenterVertically))
                 DOW.forEachIndexed { idx, name ->
                     val ofDow = monthDays.filter { it.dayOfWeek.value == idx + 1 }.map { it.toEpochDay() }
                     val all = ofDow.isNotEmpty() && ofDow.all { it in selected }
@@ -580,8 +620,9 @@ fun SelectionPanel(vm: MainVM, persons: List<Person>, month: YearMonth, selected
                     )
                 }
             }
-            Text("¿Quién va?", style = MaterialTheme.typography.labelLarge)
+            // Paso 2: quién
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("¿Quién va?", style = MaterialTheme.typography.labelLarge, modifier = Modifier.align(Alignment.CenterVertically))
                 persons.forEachIndexed { i, p ->
                     FilterChip(
                         selected = p.id in assignees, onClick = { vm.toggleAssignee(p.id) }, label = { Text(p.name) },
@@ -592,17 +633,32 @@ fun SelectionPanel(vm: MainVM, persons: List<Person>, month: YearMonth, selected
                     )
                 }
             }
-            TextButton(onClick = { showAmounts = !showAmounts }, contentPadding = PaddingValues(horizontal = 4.dp)) {
-                Icon(Icons.Rounded.Payments, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(if (showAmounts) "Ocultar pago y viáticos" else "Fijar pago o agregar viáticos (opcional)")
+            // Paso 3: acción principal
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { vm.assign(pay.toAmount()) }, enabled = ready, modifier = Modifier.weight(1.4f)) {
+                    Icon(Icons.Rounded.PersonAdd, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Asignar")
+                }
+                OutlinedButton(onClick = { vm.unassign() }, enabled = ready, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Rounded.PersonRemove, null, Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("Quitar")
+                }
             }
-            AnimatedVisibility(visible = showAmounts) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    OutlinedTextField(pay, { pay = it }, label = { Text("Pago por persona") }, singleLine = true,
+            // Paso 4: lo menos frecuente, escondido
+            TextButton(onClick = { more = !more }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                Icon(if (more) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, Modifier.size(20.dp))
+                Spacer(Modifier.width(6.dp))
+                Text(if (more) "Menos opciones" else "Más opciones: pago, viáticos, repetir, borrar")
+            }
+            AnimatedVisibility(visible = more) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(pay, { pay = it }, label = { Text("Pago por persona (opcional)") }, singleLine = true,
                         leadingIcon = { Icon(Icons.Rounded.Payments, null) },
+                        supportingText = { Text("Se usa al tocar Asignar. Vacío = el pago habitual de cada persona.") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
-                    Text("Viático:", style = MaterialTheme.typography.labelLarge)
+                    Text("Viático para las personas elegidas", style = MaterialTheme.typography.labelLarge)
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         concepts.forEach { c ->
                             FilterChip(
@@ -616,47 +672,34 @@ fun SelectionPanel(vm: MainVM, persons: List<Person>, month: YearMonth, selected
                             )
                         }
                     }
-                    OutlinedTextField(exp, { exp = it }, label = { Text("Monto del viático") }, singleLine = true,
-                        leadingIcon = { Icon(Icons.Rounded.ReceiptLong, null) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
-                    Text(
-                        "Pago: vacío usa el pago de la persona para ese día. El viático se agrega a cada persona elegida en los días elegidos donde ya va.",
-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { pay.toAmount()?.let { vm.setPayOnExisting(it) } },
-                            enabled = ready && pay.toAmount() != null
-                        ) { Text("Solo cambiar pago") }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(exp, { exp = it }, label = { Text("Monto") }, singleLine = true,
+                            leadingIcon = { Icon(Icons.Rounded.ReceiptLong, null) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
                         OutlinedButton(
                             onClick = { concept?.let { c -> exp.toAmount()?.let { a -> vm.addExpenseToSelected(c, a) } } },
                             enabled = ready && concept != null && exp.toAmount() != null
-                        ) { Text("Agregar viático") }
-                        TextButton(onClick = { vm.clearExpensesOnSelected() }, enabled = ready) { Text("Quitar viáticos") }
+                        ) { Text("Agregar") }
+                    }
+                    OutlinedButton(
+                        onClick = { vm.repeatPreviousWeek(selected.toList()) },
+                        enabled = selected.isNotEmpty(), modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.Repeat, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Repetir la semana anterior en estos días")
+                    }
+                    OutlinedButton(
+                        onClick = { confirmClear = true },
+                        enabled = selected.isNotEmpty(), modifier = Modifier.fillMaxWidth(),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error)
+                    ) {
+                        Icon(Icons.Rounded.DeleteSweep, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("Borrar los días elegidos")
                     }
                 }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { vm.assign(pay.toAmount()) }, enabled = ready, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Rounded.PersonAdd, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Asignar")
-                }
-                OutlinedButton(onClick = { vm.unassign() }, enabled = ready, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.Rounded.PersonRemove, null, Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("Quitar")
-                }
-            }
-            if (selected.isNotEmpty()) OutlinedButton(
-                onClick = { confirmClear = true },
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error)
-            ) {
-                Icon(Icons.Rounded.DeleteSweep, null, Modifier.size(18.dp))
-                Spacer(Modifier.width(8.dp))
-                Text("Borrar todo lo seleccionado")
             }
         }
     }
@@ -664,7 +707,7 @@ fun SelectionPanel(vm: MainVM, persons: List<Person>, month: YearMonth, selected
         onDismissRequest = { confirmClear = false },
         icon = { Icon(Icons.Rounded.DeleteSweep, null) },
         title = { Text("¿Borrar " + (if (selected.size == 1) "el día elegido?" else "los ${selected.size} días elegidos?")) },
-        text = { Text("Se quita a todas las personas de esos días, con sus viáticos. No se puede deshacer.") },
+        text = { Text("Se quita a todas las personas de esos días, con sus viáticos. Después podés deshacerlo desde el aviso.") },
         confirmButton = { TextButton(onClick = { vm.clearSelectedDays(); confirmClear = false }) { Text("Borrar") } },
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancelar") } }
     )
@@ -835,6 +878,19 @@ fun SummaryScreen(vm: MainVM) {
     var showImport by remember { mutableStateOf(false) }
     val days = if (all) allDays else monthDays
     val ex = if (all) allEx else monthEx
+    val monthSel by vm.month.collectAsState()
+    val chartMonths = remember(monthSel, all) {
+        val end = if (all) YearMonth.now() else monthSel
+        (5 downTo 0).map { end.minusMonths(it.toLong()) }
+    }
+    val chartParts = remember(allDays, allEx, persons, chartMonths) {
+        chartMonths.map { ym ->
+            persons.map { p ->
+                allDays.filter { it.personId == p.id && YearMonth.from(LocalDate.ofEpochDay(it.date)) == ym }.sumOf { it.pay } +
+                    allEx.filter { it.personId == p.id && YearMonth.from(LocalDate.ofEpochDay(it.date)) == ym }.sumOf { it.amount }
+            }
+        }
+    }
 
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -867,6 +923,10 @@ fun SummaryScreen(vm: MainVM) {
         if (!all) MonthHeader(vm) else Spacer(Modifier.height(12.dp))
         TotalCard(days, ex, if (all) "Total de todos los días" else "Total del mes", Modifier.appear(0))
         Spacer(Modifier.height(16.dp))
+        if (persons.isNotEmpty() && chartParts.any { row -> row.any { it > 0.0 } }) {
+            MonthsChartCard(chartMonths, persons, chartParts, if (all) YearMonth.now() else monthSel, Modifier.appear(1))
+            Spacer(Modifier.height(16.dp))
+        }
         persons.forEachIndexed { i, p ->
             val ws = days.filter { it.personId == p.id }
             val pay = ws.sumOf { it.pay }
@@ -1434,6 +1494,83 @@ fun CompactTotal(days: List<Workday>, expenses: List<Expense>, modifier: Modifie
                 )
             }
             Text(animatedMoney(pay + exp), style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
+        }
+    }
+}
+
+/* ---------- Gráfico de los últimos meses ---------- */
+
+/** Monto corto para poner arriba de una barra: 850k, 1,2M. */
+private fun compactMoney(d: Double): String = when {
+    d >= 1_000_000 -> String.format(AR, "%.1fM", d / 1_000_000)
+    d >= 1_000 -> String.format(AR, "%.0fk", d / 1_000)
+    d > 0 -> d.toLong().toString()
+    else -> ""
+}
+
+/**
+ * Barras apiladas: una por mes, con un tramo del color de cada persona (pago + viáticos).
+ * parts[mes][persona] = total de esa persona en ese mes.
+ */
+@Composable
+fun MonthsChartCard(
+    months: List<YearMonth>, persons: List<Person>, parts: List<List<Double>>,
+    highlight: YearMonth, modifier: Modifier = Modifier
+) {
+    val totals = parts.map { it.sum() }
+    val maxTotal = (totals.maxOrNull() ?: 0.0).coerceAtLeast(1.0)
+    var started by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) { started = true }
+    SoftCard(modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.BarChart, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.secondary)
+                Spacer(Modifier.width(8.dp))
+                Text("Últimos 6 meses", style = MaterialTheme.typography.titleSmall)
+            }
+            Spacer(Modifier.height(12.dp))
+            Row(
+                Modifier.fillMaxWidth().height(170.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom
+            ) {
+                months.forEachIndexed { idx, ym ->
+                    val total = totals[idx]
+                    val frac by animateFloatAsState(
+                        if (started) (total / maxTotal).toFloat() else 0f,
+                        tween(700, delayMillis = idx * 70), label = "bar"
+                    )
+                    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Bottom) {
+                        Text(compactMoney(total), style = MaterialTheme.typography.labelSmall, maxLines = 1, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(Modifier.height(4.dp))
+                        Column(
+                            Modifier.width(28.dp).height(110.dp * frac)
+                                .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                                .graphicsLayer { alpha = if (ym == highlight) 1f else 0.55f }
+                        ) {
+                            persons.indices.reversed().forEach { pi ->
+                                val v = parts[idx][pi]
+                                if (v > 0.0 && total > 0.0) Box(Modifier.fillMaxWidth().weight((v / total).toFloat()).background(colorOf(pi)))
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            ym.month.getDisplayName(TextStyle.SHORT, AR).cap().trimEnd('.'),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (ym == highlight) FontWeight.Bold else FontWeight.Normal
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                persons.forEachIndexed { i, p ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(10.dp).background(colorOf(i), CircleShape))
+                        Spacer(Modifier.width(6.dp))
+                        Text(p.name, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
         }
     }
 }
