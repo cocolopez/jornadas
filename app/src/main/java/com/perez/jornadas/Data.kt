@@ -189,6 +189,12 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     private val dao = AppDb.get(app).dao()
     private val prefs = app.getSharedPreferences("app", Context.MODE_PRIVATE)
     val month = MutableStateFlow(YearMonth.now())   // siempre arranca en el mes actual
+
+    // ----- Apariencia (se guarda en el celu) -----
+    val paletteId = MutableStateFlow(prefs.getString("palette", "atardecer") ?: "atardecer")
+    val themeMode = MutableStateFlow(prefs.getString("themeMode", "auto") ?: "auto")
+    fun setPalette(id: String) { paletteId.value = id; prefs.edit().putString("palette", id).apply() }
+    fun setThemeMode(mode: String) { themeMode.value = mode; prefs.edit().putString("themeMode", mode).apply() }
     val persons = dao.persons().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val workdays = month.flatMapLatest { m ->
         dao.workdays(m.atDay(1).toEpochDay(), m.atEndOfMonth().toEpochDay())

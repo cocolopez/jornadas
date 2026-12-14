@@ -177,7 +177,13 @@ fun AppRoot(vm: MainVM) {
             topBar = { AppHeader(tabs[pager.currentPage].third) },
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
-                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                Surface(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                    shape = RoundedCornerShape(30.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 3.dp, shadowElevation = 12.dp
+                ) {
+                NavigationBar(containerColor = Color.Transparent, tonalElevation = 0.dp, windowInsets = WindowInsets(0.dp)) {
                     tabs.forEachIndexed { i, t ->
                         val sel = pager.currentPage == i
                         val sc by animateFloatAsState(
@@ -195,6 +201,7 @@ fun AppRoot(vm: MainVM) {
                             )
                         )
                     }
+                }
                 }
             }
         ) { pad ->
@@ -276,6 +283,7 @@ fun PersonTotalCard(name: String, color: Color, daysCount: Int, pay: Double, exp
     Column(
         modifier.fillMaxWidth().clip(MaterialTheme.shapes.large)
             .background(Brush.linearGradient(listOf(color, color.copy(alpha = 0.8f))))
+            .decorCircles()
             .padding(16.dp)
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -542,7 +550,7 @@ fun DayCell(
         else -> cs.surfaceContainer
     }
     val bg by animateColorAsState(tint, tween(250), label = "cellBg")
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(16.dp)
     Column(
         modifier.height(58.dp).padding(2.dp)
             .graphicsLayer { scaleX = scale; scaleY = scale }
@@ -717,7 +725,7 @@ fun SelectionPanel(vm: MainVM, persons: List<Person>, month: YearMonth, selected
 fun TotalCard(days: List<Workday>, expenses: List<Expense>, title: String = "Total del mes", modifier: Modifier = Modifier) {
     val pay = days.sumOf { it.pay }
     val exp = expenses.sumOf { it.amount }
-    Column(modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(BrandBrush).padding(20.dp)) {
+    Column(modifier.fillMaxWidth().clip(MaterialTheme.shapes.large).background(LocalBrand.current.brush).decorCircles().padding(20.dp)) {
         Text(title, color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.labelLarge)
         Text(animatedMoney(pay + exp), color = Color.White, style = MaterialTheme.typography.headlineLarge)
         Spacer(Modifier.height(14.dp))
@@ -992,6 +1000,7 @@ fun PeopleScreen(vm: MainVM) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 16.dp, 16.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             item { ConceptsCard(vm) }
             item { SpecialDaysCard(vm) }
+            item { AppearanceCard(vm) }
             if (persons.isEmpty()) item {
                 Column(Modifier.fillMaxWidth().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Rounded.Group, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.outline)
@@ -1569,6 +1578,56 @@ fun MonthsChartCard(
                         Spacer(Modifier.width(6.dp))
                         Text(p.name, style = MaterialTheme.typography.labelMedium)
                     }
+                }
+            }
+        }
+    }
+}
+
+/* ---------- Apariencia ---------- */
+
+@Composable
+fun AppearanceCard(vm: MainVM) {
+    val pid by vm.paletteId.collectAsState()
+    val mode by vm.themeMode.collectAsState()
+    SoftCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Palette, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.secondary)
+                Spacer(Modifier.width(8.dp))
+                Text("Apariencia", style = MaterialTheme.typography.titleSmall)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Elegí los colores de la app. Se guarda en este celu.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(12.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                AppPalettes.forEach { p ->
+                    val sel = p.id == pid
+                    val sc by animateFloatAsState(if (sel) 1.08f else 1f, spring(dampingRatio = 0.6f, stiffness = 500f), label = "swatch")
+                    Column(Modifier.clickable { vm.setPalette(p.id) }, horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            Modifier.size(60.dp).graphicsLayer { scaleX = sc; scaleY = sc }
+                                .clip(CircleShape).background(Brush.linearGradient(p.brand))
+                                .then(if (sel) Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape) else Modifier),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (sel) Icon(Icons.Rounded.Check, null, tint = Color.White)
+                        }
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            p.name, style = MaterialTheme.typography.labelMedium,
+                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Normal
+                        )
+                    }
+                }
+            }
+            Spacer(Modifier.height(14.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("auto" to "Automático", "light" to "Claro", "dark" to "Oscuro").forEach { (k, label) ->
+                    FilterChip(selected = mode == k, onClick = { vm.setThemeMode(k) }, label = { Text(label) })
                 }
             }
         }
