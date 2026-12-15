@@ -101,6 +101,38 @@ private fun String.cap() = replaceFirstChar { it.uppercase() }
 private fun monthTitle(m: YearMonth) = m.month.getDisplayName(TextStyle.FULL, AR).cap() + " " + m.year
 /** Suma de los viáticos de una persona en una lista de viáticos. */
 private fun sumExp(list: List<Expense>, pid: Long): Double = list.filter { it.personId == pid }.sumOf { it.amount }
+private fun fmtMin(m: Int): String = "${m / 60}:${(m % 60).toString().padStart(2, '0')}"
+private fun fmtMinInput(m: Int?): String = if (m == null) "" else fmtMin(m)
+private fun fmtHours(h: Double): String =
+    (if (h % 1.0 == 0.0) h.toLong().toString() else String.format(AR, "%.1f", h)) + " h"
+
+/** Lee una hora escrita rápido: 9, 9:30, 9.30 o 1430. Devuelve minutos desde las 00:00, o null si no se entiende. */
+private fun parseTime(text: String): Int? {
+    val s = text.trim().replace('.', ':').replace(',', ':').replace('h', ':').trimEnd(':')
+    if (s.isEmpty()) return null
+    var h = 0
+    var m = 0
+    if (s.contains(':')) {
+        val p = s.split(":")
+        h = p[0].toIntOrNull() ?: return null
+        m = p.getOrNull(1)?.takeIf { it.isNotEmpty() }?.toIntOrNull() ?: 0
+    } else when (s.length) {
+        1, 2 -> h = s.toIntOrNull() ?: return null
+        3 -> { h = s.substring(0, 1).toIntOrNull() ?: return null; m = s.substring(1).toIntOrNull() ?: return null }
+        4 -> { h = s.substring(0, 2).toIntOrNull() ?: return null; m = s.substring(2).toIntOrNull() ?: return null }
+        else -> return null
+    }
+    if (h !in 0..24 || m !in 0..59) return null
+    return h * 60 + m
+}
+
+/** Un turno en una línea: "9:00–12:00 Escuela Norte". */
+private fun shiftLabel(s: Shift, places: List<Place>): String {
+    val place = places.firstOrNull { it.id == s.placeId }?.name
+    val time = if (s.startMin != null && s.endMin != null) "${fmtMin(s.startMin)}–${fmtMin(s.endMin)}" else null
+    return listOfNotNull(time, place).joinToString(" ").ifEmpty { "Turno" }
+}
+
 /** Entrada suave: la tarjeta aparece subiendo y con fundido, una detrás de otra. */
 @Composable
 private fun Modifier.appear(index: Int): Modifier {
@@ -745,6 +777,8 @@ fun DaySheet(vm: MainVM, date: LocalDate, persons: List<Person>, works: List<Wor
     val allEx by vm.allExpenses.collectAsState()
     val e = date.toEpochDay()
     val dayEx = allEx.filter { it.date == e }
+    val allSh by vm.allShifts.collectAsState()
+    val daySh = allSh.filter { it.date == e }
     val specials by vm.specials.collectAsState()
     val sp = specials.firstOrNull { it.matches(date) }
     var specialDialog by remember { mutableStateOf(false) }
@@ -766,7 +800,7 @@ fun DaySheet(vm: MainVM, date: LocalDate, persons: List<Person>, works: List<Wor
             )
             if (persons.isEmpty()) Text("Primero agregá personas en la pestaña Personas.")
             persons.forEachIndexed { i, p ->
-                PersonDayRow(vm, date, p, colorOf(i), works.firstOrNull { it.personId == p.id }, dayEx.filter { it.personId == p.id })
+                PersonDayRow(vm, date, p, colorOf(i), works.firstOrNull { it.personId == p.id }, dayEx.filter { it.personId == p.id }, daySh.filter { it.personId == p.id })
             }
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
             MoneyLine("Total del día", works.sumOf { it.pay } + dayEx.sumOf { it.amount }, bold = true)
@@ -775,8 +809,11 @@ fun DaySheet(vm: MainVM, date: LocalDate, persons: List<Person>, works: List<Wor
 }
 
 @Composable
-fun PersonDayRow(vm: MainVM, date: LocalDate, p: Person, color: Color, w: Workday?, items: List<Expense>) {
+fun PersonDayRow(vm: MainVM, date: LocalDate, p: Person, color: Color, w: Workday?, items: List<Expense>, shifts: List<Shift>) {
     val concepts by vm.concepts.collectAsState()
+    val places by vm.places.collectAsState()
+    val pps by vm.personPlaces.collectAsState()
+    val myPlaces = places.filter { pl -> pps.any { it.personId == p.id && it.placeId == pl.id } }
     var other by remember { mutableStateOf(false) }
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { vm.toggle(p, date, w == null) }) {
         Checkbox(checked = w != null, onCheckedChange = { vm.toggle(p, date, it) })
@@ -788,16 +825,48 @@ fun PersonDayRow(vm: MainVM, date: LocalDate, p: Person, color: Color, w: Workda
         if (w != null) {
             var pay by remember(w.id) { mutableStateOf(fmtInput(w.pay)) }
             var note by remember(w.id) { mutableStateOf(w.note) }
-            fun save() = vm.saveWorkday(w.copy(pay = pay.toAmount() ?: 0.0, note = note))
+            LaunchedEffect(w.pay) { if ((pay.toAmount() ?: 0.0) != w.pay) pay = fmtInput(w.pay) }
+            // Si los turnos tienen pago, el pago del día es la suma de los turnos y no se edita acá
+            val derived = shifts.sumOf { it.pay } > 0.0
+            fun save() = vm.saveWorkday(w.copy(pay = if (derived) w.pay else (pay.toAmount() ?: 0.0), note = note))
             Column(Modifier.animateContentSize().padding(start = 12.dp, bottom = 10.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(pay, { pay = it; save() }, label = { Text("Pago del día") }, singleLine = true,
-                        leadingIcon = { Icon(Icons.Rounded.Payments, null) },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
-                    OutlinedTextField(note, { note = it; save() }, label = { Text("Lugar / nota") }, singleLine = true,
-                        leadingIcon = { Icon(Icons.Rounded.Place, null) }, modifier = Modifier.weight(1f))
+                if (derived) {
+                    OutlinedTextField(note, { note = it; save() }, label = { Text("Nota") }, singleLine = true,
+                        leadingIcon = { Icon(Icons.Rounded.Place, null) }, modifier = Modifier.fillMaxWidth())
+                    Spacer(Modifier.height(6.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Payments, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Pago del día (suma de turnos)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                        Text(money(w.pay), style = MaterialTheme.typography.labelLarge)
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(pay, { pay = it; save() }, label = { Text("Pago del día") }, singleLine = true,
+                            leadingIcon = { Icon(Icons.Rounded.Payments, null) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f))
+                        OutlinedTextField(note, { note = it; save() }, label = { Text("Nota") }, singleLine = true,
+                            leadingIcon = { Icon(Icons.Rounded.Place, null) }, modifier = Modifier.weight(1f))
+                    }
                 }
-                Spacer(Modifier.height(8.dp))
+                Spacer(Modifier.height(10.dp))
+                // Turnos: horario y lugar, cada uno con su pago
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Schedule, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.tertiary)
+                    Spacer(Modifier.width(6.dp))
+                    Text("Turnos", style = MaterialTheme.typography.labelLarge, modifier = Modifier.weight(1f))
+                    val hh = shifts.sumOf { shiftHours(it.startMin, it.endMin) }
+                    if (hh > 0.0) Text(fmtHours(hh), style = MaterialTheme.typography.labelLarge)
+                }
+                shifts.sortedWith(compareBy({ it.startMin ?: Int.MAX_VALUE }, { it.id })).forEach { s ->
+                    key(s.id) { ShiftRow(vm, s, myPlaces) }
+                }
+                AssistChip(
+                    onClick = { vm.addShift(p.id, w.date, if (myPlaces.size == 1) myPlaces[0].id else null) },
+                    label = { Text("+ Turno") },
+                    leadingIcon = { Icon(Icons.Rounded.Schedule, null, Modifier.size(18.dp)) }
+                )
+                Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.ReceiptLong, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.secondary)
                     Spacer(Modifier.width(6.dp))
@@ -823,6 +892,62 @@ fun PersonDayRow(vm: MainVM, date: LocalDate, p: Person, color: Color, w: Workda
         onDismiss = { other = false },
         onSave = { name, amount -> vm.addExpense(p.id, w.date, name, amount); other = false }
     )
+}
+
+/** Un turno: lugar, desde y hasta, y su pago. El pago se calcula con la tarifa del lugar pero se puede cambiar a mano. */
+@Composable
+fun ShiftRow(vm: MainVM, s: Shift, myPlaces: List<Place>) {
+    var from by remember(s.id) { mutableStateOf(fmtMinInput(s.startMin)) }
+    var to by remember(s.id) { mutableStateOf(fmtMinInput(s.endMin)) }
+    var pay by remember(s.id) { mutableStateOf(fmtInput(s.pay)) }
+    LaunchedEffect(s.pay) { if ((pay.toAmount() ?: 0.0) != s.pay) pay = fmtInput(s.pay) }
+    val hours = shiftHours(s.startMin, s.endMin)
+    Surface(
+        Modifier.fillMaxWidth().padding(vertical = 4.dp),
+        shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surfaceContainer
+    ) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (myPlaces.isEmpty()) Text(
+                    "Esta persona no tiene lugares: agregalos en Personas.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                myPlaces.forEach { pl ->
+                    FilterChip(
+                        selected = s.placeId == pl.id,
+                        onClick = { vm.updateShift(s.copy(placeId = if (s.placeId == pl.id) null else pl.id), true) },
+                        label = { Text(pl.name) },
+                        leadingIcon = { Icon(Icons.Rounded.Place, null, Modifier.size(18.dp)) }
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    from, { from = it; vm.updateShift(s.copy(startMin = parseTime(it)), true) },
+                    label = { Text("Desde") }, placeholder = { Text("9") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    to, { to = it; vm.updateShift(s.copy(endMin = parseTime(it)), true) },
+                    label = { Text("Hasta") }, placeholder = { Text("12") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f)
+                )
+                Text(
+                    if (hours > 0.0) fmtHours(hours) else "—",
+                    style = MaterialTheme.typography.titleSmall, textAlign = TextAlign.Center, modifier = Modifier.width(52.dp)
+                )
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    pay, { pay = it; vm.updateShift(s.copy(pay = it.toAmount() ?: 0.0), false) },
+                    label = { Text("Pago del turno") }, singleLine = true,
+                    leadingIcon = { Icon(Icons.Rounded.Payments, null) },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.weight(1f)
+                )
+                IconButton(onClick = { vm.deleteShift(s) }) { Icon(Icons.Rounded.Delete, "Quitar turno") }
+            }
+        }
+    }
 }
 
 /** Un viático de un día: concepto, monto editable y botón para borrarlo. */
@@ -887,6 +1012,10 @@ fun SummaryScreen(vm: MainVM) {
     val days = if (all) allDays else monthDays
     val ex = if (all) allEx else monthEx
     val monthSel by vm.month.collectAsState()
+    val monthSh by vm.shifts.collectAsState()
+    val allSh by vm.allShifts.collectAsState()
+    val places by vm.places.collectAsState()
+    val sh = if (all) allSh else monthSh
     val chartMonths = remember(monthSel, all) {
         val end = if (all) YearMonth.now() else monthSel
         (5 downTo 0).map { end.minusMonths(it.toLong()) }
@@ -965,6 +1094,18 @@ fun SummaryScreen(vm: MainVM) {
                         Spacer(Modifier.height(8.dp))
                         byConcept.forEach { (c, v) -> Line(c, money(v), icon = iconForConcept(c)) }
                     }
+                    // Horas y total por lugar de trabajo
+                    val mySh = sh.filter { it.personId == p.id }
+                    val hrs = mySh.sumOf { shiftHours(it.startMin, it.endMin) }
+                    if (hrs > 0.0) {
+                        Spacer(Modifier.height(8.dp))
+                        Line("Horas trabajadas", fmtHours(hrs), icon = Icons.Rounded.Schedule)
+                    }
+                    mySh.filter { it.placeId != null }.groupBy { it.placeId }.forEach { (pid, l) ->
+                        val nm = places.firstOrNull { it.id == pid }?.name ?: return@forEach
+                        val h = l.sumOf { shiftHours(it.startMin, it.endMin) }
+                        Line(nm + (if (h > 0.0) " · " + fmtHours(h) else ""), money(l.sumOf { it.pay }), icon = Icons.Rounded.Place)
+                    }
                     if (all && ws.isNotEmpty()) {
                         HorizontalDivider(Modifier.padding(vertical = 12.dp))
                         Text("Mes por mes", style = MaterialTheme.typography.labelLarge)
@@ -995,9 +1136,11 @@ fun PeopleScreen(vm: MainVM) {
     var editing by remember { mutableStateOf<Person?>(null) }
     var adding by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<Person?>(null) }
+    var placesFor by remember { mutableStateOf<Person?>(null) }
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 16.dp, 16.dp, 96.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            item { PlacesCard(vm) }
             item { ConceptsCard(vm) }
             item { SpecialDaysCard(vm) }
             item { AppearanceCard(vm) }
@@ -1028,6 +1171,7 @@ fun PeopleScreen(vm: MainVM) {
                                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        IconButton(onClick = { placesFor = p }) { Icon(Icons.Rounded.Place, "Lugares y tarifas") }
                         IconButton(onClick = { editing = p }) { Icon(Icons.Rounded.Edit, "Editar") }
                         IconButton(onClick = { deleting = p }) { Icon(Icons.Rounded.Delete, "Borrar") }
                     }
@@ -1045,6 +1189,7 @@ fun PeopleScreen(vm: MainVM) {
     }
 
     if (adding) PersonDialog(null, { adding = false }) { p, _ -> vm.savePerson(p, false); adding = false }
+    placesFor?.let { pf -> PersonPlacesDialog(vm, pf) { placesFor = null } }
     editing?.let { e -> PersonDialog(e, { editing = null }) { p, apply -> vm.savePerson(p, apply); editing = null } }
     deleting?.let { d ->
         AlertDialog(
@@ -1127,6 +1272,8 @@ fun PlanillaScreen(vm: MainVM) {
     val specials by vm.specials.collectAsState()
     var sheetDate by remember { mutableStateOf<LocalDate?>(null) }
     val dates = remember(days) { days.map { it.date }.distinct().sorted() }
+    val shifts by vm.shifts.collectAsState()
+    val places by vm.places.collectAsState()
 
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) { MonthHeader(vm) }
@@ -1168,6 +1315,11 @@ fun PlanillaScreen(vm: MainVM) {
                                             "Pago " + moneyShort(w.pay) +
                                                 (if (items.isNotEmpty()) " · " + items.joinToString(" · ") { "${it.concept} ${moneyShort(it.amount)}" } else ""),
                                             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        val sh = shifts.filter { it.personId == w.personId && it.date == e }.sortedBy { it.startMin ?: Int.MAX_VALUE }
+                                        if (sh.isNotEmpty()) Text(
+                                            sh.joinToString(" · ") { shiftLabel(it, places) },
+                                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary
                                         )
                                     }
                                     Text(moneyShort(w.pay + items.sumOf { it.amount }), style = MaterialTheme.typography.titleSmall)
@@ -1630,6 +1782,130 @@ fun AppearanceCard(vm: MainVM) {
                     FilterChip(selected = mode == k, onClick = { vm.setThemeMode(k) }, label = { Text(label) })
                 }
             }
+        }
+    }
+}
+
+/* ---------- Lugares de trabajo ---------- */
+
+@Composable
+fun PlacesCard(vm: MainVM) {
+    val places by vm.places.collectAsState()
+    var adding by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf<Place?>(null) }
+    SoftCard(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(16.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.Place, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.secondary)
+                Spacer(Modifier.width(8.dp))
+                Text("Lugares de trabajo", style = MaterialTheme.typography.titleSmall)
+            }
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Una persona puede trabajar en varios lugares con pagos distintos (por hora o fijo por turno). Cargalos acá y después tocá el pin de cada persona para ponerle su tarifa en cada lugar.",
+                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
+            places.forEach { pl ->
+                Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.Place, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text(pl.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                    IconButton(onClick = { deleting = pl }) { Icon(Icons.Rounded.Delete, "Quitar lugar") }
+                }
+            }
+            TextButton(onClick = { adding = true }) {
+                Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Agregar lugar")
+            }
+        }
+    }
+    if (adding) NameDialog(
+        title = "Nuevo lugar de trabajo", label = "Nombre (ej. Escuela Norte)",
+        onDismiss = { adding = false }, onSave = { vm.addPlace(it); adding = false }
+    )
+    deleting?.let { pl ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            icon = { Icon(Icons.Rounded.Delete, null) },
+            title = { Text("¿Quitar ${pl.name}?") },
+            text = { Text("Se pierden las tarifas de ese lugar. Los turnos ya cargados quedan, pero sin lugar.") },
+            confirmButton = { TextButton(onClick = { vm.deletePlace(pl); deleting = null }) { Text("Quitar") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancelar") } }
+        )
+    }
+}
+
+@Composable
+fun NameDialog(title: String, label: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.Place, null) },
+        title = { Text(title) },
+        text = { OutlinedTextField(name, { name = it }, label = { Text(label) }, singleLine = true) },
+        confirmButton = { TextButton(enabled = name.isNotBlank(), onClick = { onSave(name.trim()) }) { Text("Guardar") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } }
+    )
+}
+
+/** Dónde trabaja una persona y cuánto cobra en cada lugar. Los cambios se guardan al instante. */
+@Composable
+fun PersonPlacesDialog(vm: MainVM, p: Person, onDismiss: () -> Unit) {
+    val places by vm.places.collectAsState()
+    val pps by vm.personPlaces.collectAsState()
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = { Icon(Icons.Rounded.Place, null) },
+        title = { Text("Lugares de ${p.name}") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (places.isEmpty()) Text("Primero agregá lugares de trabajo en la tarjeta \"Lugares de trabajo\".")
+                else Text(
+                    "Tildá los lugares donde trabaja y poné cuánto cobra en cada uno.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                places.forEach { pl -> PlaceRateRow(vm, p, pl, pps.firstOrNull { it.personId == p.id && it.placeId == pl.id }) }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Listo") } },
+        dismissButton = { TextButton(onClick = { vm.repriceShiftsOf(p) }) { Text("Recalcular turnos cargados") } }
+    )
+}
+
+@Composable
+fun PlaceRateRow(vm: MainVM, p: Person, pl: Place, pp: PersonPlace?) {
+    var amt by remember(pl.id, pp != null) { mutableStateOf(fmtInput(pp?.rate ?: 0.0)) }
+    Column {
+        Row(
+            Modifier.fillMaxWidth().clickable {
+                if (pp == null) vm.setPersonPlace(p.id, pl.id, "hour", 0.0) else vm.removePersonPlace(p.id, pl.id)
+            },
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Checkbox(
+                checked = pp != null,
+                onCheckedChange = { on ->
+                    if (on) vm.setPersonPlace(p.id, pl.id, "hour", amt.toAmount() ?: 0.0) else vm.removePersonPlace(p.id, pl.id)
+                }
+            )
+            Icon(Icons.Rounded.Place, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(6.dp))
+            Text(pl.name, style = MaterialTheme.typography.titleSmall)
+        }
+        if (pp != null) {
+            Row(Modifier.padding(start = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(selected = pp.mode == "hour", onClick = { vm.setPersonPlace(p.id, pl.id, "hour", pp.rate) }, label = { Text("Por hora") })
+                FilterChip(selected = pp.mode == "day", onClick = { vm.setPersonPlace(p.id, pl.id, "day", pp.rate) }, label = { Text("Fijo por turno") })
+            }
+            OutlinedTextField(
+                amt, { amt = it; vm.setPersonPlace(p.id, pl.id, pp.mode, it.toAmount() ?: 0.0) },
+                label = { Text(if (pp.mode == "hour") "Pago por hora" else "Pago por turno") }, singleLine = true,
+                leadingIcon = { Icon(Icons.Rounded.Payments, null) },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                modifier = Modifier.fillMaxWidth().padding(start = 12.dp, top = 4.dp)
+            )
         }
     }
 }

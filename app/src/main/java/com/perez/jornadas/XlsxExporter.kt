@@ -49,10 +49,18 @@ object XlsxExporter {
     }
 
     private val STYLES = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="&quot;$&quot;\ #,##0.00"/><numFmt numFmtId="165" formatCode="dd/mm/yyyy"/></numFmts><fonts count="4"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="14"/><name val="Calibri"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF0F766E"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFD3F1EA"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="11"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" fontId="1" fillId="3" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="left"/></xf><xf numFmtId="0" fontId="1" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="1" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center"/></xf><xf numFmtId="1" fontId="1" fillId="3" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center"/></xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="164" fontId="1" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"""
+<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><numFmts count="2"><numFmt numFmtId="164" formatCode="&quot;$&quot;\ #,##0.00"/><numFmt numFmtId="165" formatCode="dd/mm/yyyy"/></numFmts><fonts count="4"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/></font><font><b/><sz val="14"/><name val="Calibri"/></font></fonts><fills count="4"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF0F766E"/><bgColor indexed="64"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFD3F1EA"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="13"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="2" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf><xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/><xf numFmtId="164" fontId="1" fillId="3" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1"/><xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="left"/></xf><xf numFmtId="0" fontId="1" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1"/><xf numFmtId="0" fontId="3" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="1" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyAlignment="1"><alignment horizontal="center"/></xf><xf numFmtId="1" fontId="1" fillId="3" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center"/></xf><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/><xf numFmtId="164" fontId="1" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1"/><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyAlignment="1"><alignment horizontal="center"/></xf><xf numFmtId="0" fontId="1" fillId="3" borderId="0" xfId="0" applyFont="1" applyFill="1" applyAlignment="1"><alignment horizontal="center"/></xf></cellXfs><cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles></styleSheet>"""
 
     /** Nombre de hoja válido para Excel (sin []:*?/\ y hasta 31 letras). */
     fun sanitizeName(raw: String): String = raw.filter { it !in "[]:*?/\\" }.trim().take(31).ifBlank { "Persona" }
+
+    private fun fmtMin(m: Int) = "${m / 60}:${(m % 60).toString().padStart(2, '0')}"
+
+    private fun shiftText(s: Shift, placeName: (Long?) -> String?): String {
+        val time = if (s.startMin != null && s.endMin != null) "${fmtMin(s.startMin)}-${fmtMin(s.endMin)}" else ""
+        val place = placeName(s.placeId) ?: ""
+        return listOf(time, place).filter { it.isNotEmpty() }.joinToString(" ").ifEmpty { "Turno" }
+    }
 
     private class Made(
         val name: String, val tr: Int, val totalCol: Int, val gt: Double,
@@ -61,9 +69,12 @@ object XlsxExporter {
 
     fun build(
         persons: List<Person>, works: List<Workday>, expenses: List<Expense>,
-        concepts: List<ExpenseConcept>, specials: List<SpecialDay>, multi: Boolean
+        concepts: List<ExpenseConcept>, specials: List<SpecialDay>,
+        shifts: List<Shift>, places: List<Place>, personPlaces: List<PersonPlace>, multi: Boolean
     ): ByteArray {
-        val used = mutableSetOf("Personas", "Especiales", "Conceptos")
+        val placeNames = places.associate { it.id to it.name }
+        val placeName: (Long?) -> String? = { id -> id?.let { placeNames[it] } }
+        val used = mutableSetOf("Personas", "Especiales", "Conceptos", "Lugares", "TarifasLugar", "Turnos")
         fun unique(base: String): String {
             var nm = base
             var k = 2
@@ -90,16 +101,18 @@ object XlsxExporter {
                 val nC = cons.size
                 val totalCol = 3 + nC
                 val noteCol = totalCol + 1
-                val pl = noteCol + 2
+                val pl = noteCol + 4
 
                 val rows = mutableListOf<String>()
                 rows += row(
                     1, t(0, 1, "DÍA", 1), t(1, 1, "", 1), t(2, 1, "PRECIO", 1),
                     *cons.mapIndexed { j, c -> t(3 + j, 1, c.uppercase(), 1) }.toTypedArray(),
-                    t(totalCol, 1, "TOTAL", 1), t(noteCol, 1, "NOTA", 1), t(pl, 1, "PERSONA", 9), t(pl + 1, 1, p.name)
+                    t(totalCol, 1, "TOTAL", 1), t(noteCol, 1, "NOTA", 1), t(noteCol + 1, 1, "HORAS", 1), t(noteCol + 2, 1, "TURNOS", 1),
+                    t(pl, 1, "PERSONA", 9), t(pl + 1, 1, p.name)
                 )
                 val colSum = DoubleArray(nC + 1)
                 var gt = 0.0
+                var totalHours = 0.0
                 ws.forEachIndexed { i, w ->
                     val r = i + 2
                     val d = LocalDate.ofEpochDay(w.date)
@@ -112,6 +125,10 @@ object XlsxExporter {
                     amts.forEachIndexed { j, a -> if (a != 0.0) cells += n(3 + j, r, a, 2) }
                     cells += f(totalCol, r, "SUM(C$r:${col(2 + nC)}$r)", w.pay + amts.sum(), 2)
                     if (w.note.isNotBlank()) cells += t(noteCol, r, w.note)
+                    val dayShifts = shifts.filter { it.personId == p.id && it.date == w.date }.sortedBy { it.startMin ?: Int.MAX_VALUE }
+                    val hrs = dayShifts.sumOf { shiftHours(it.startMin, it.endMin) }
+                    if (hrs > 0.0) { cells += n(noteCol + 1, r, hrs, 11); totalHours += hrs }
+                    if (dayShifts.isNotEmpty()) cells += t(noteCol + 2, r, dayShifts.joinToString("; ") { shiftText(it, placeName) })
                     rows += row(r, *cells.toTypedArray())
                     colSum[0] += w.pay
                     amts.forEachIndexed { j, a -> colSum[1 + j] += a }
@@ -121,6 +138,9 @@ object XlsxExporter {
                 val tcells = mutableListOf(t(0, tr, "TOTAL", 5), t(1, tr, "", 5))
                 for (k in 0..nC) tcells += f(2 + k, tr, "SUM(${col(2 + k)}2:${col(2 + k)}${tr - 1})", colSum[k], 3)
                 tcells += f(totalCol, tr, "SUM(${col(totalCol)}2:${col(totalCol)}${tr - 1})", gt, 3)
+                if (totalHours > 0.0) {
+                    tcells += f(noteCol + 1, tr, "SUM(${col(noteCol + 1)}2:${col(noteCol + 1)}${tr - 1})", totalHours, 12)
+                }
                 rows += row(tr, *tcells.toTypedArray())
                 if (nC > 0) {
                     rows += row(
@@ -131,7 +151,7 @@ object XlsxExporter {
                 val base = if (multi) "${p.name.uppercase()} ${MES[m - 1]} $y" else "${MES[m - 1]} $y"
                 made += Made(
                     unique(sanitizeName(base)), tr, totalCol, gt, rows,
-                    listOf(5, 13, 16) + List(nC) { 16 } + listOf(18, 24, 3, 10, 18),
+                    listOf(5, 13, 16) + List(nC) { 16 } + listOf(18, 24, 9, 42, 3, 10, 18),
                     listOf("A1:B1", "A$tr:B$tr")
                 )
             }
@@ -175,6 +195,33 @@ object XlsxExporter {
             rc += row(rw, t(0, rw, c.name), n(1, rw, c.defaultAmount, 2))
         }
         sheets += Triple("Conceptos", sheet(listOf(24, 16), rc, true), true)
+
+        val personName = persons.associate { it.id to it.name }
+        val rl = mutableListOf(headers(1, "Lugar"))
+        places.forEachIndexed { k, pl -> val rw = k + 2; rl += row(rw, t(0, rw, pl.name)) }
+        sheets += Triple("Lugares", sheet(listOf(28), rl, true), true)
+
+        val rt = mutableListOf(headers(1, "Persona", "Lugar", "Modo", "Monto"))
+        personPlaces.forEachIndexed { k, pp ->
+            val rw = k + 2
+            rt += row(
+                rw, t(0, rw, personName[pp.personId] ?: "?"), t(1, rw, placeNames[pp.placeId] ?: "?"),
+                t(2, rw, if (pp.mode == "day") "por día" else "por hora"), n(3, rw, pp.rate, 2)
+            )
+        }
+        sheets += Triple("TarifasLugar", sheet(listOf(22, 28, 14, 16), rt, true), true)
+
+        val rsh = mutableListOf(headers(1, "Persona", "Fecha", "Lugar", "Desde (min)", "Hasta (min)", "Pago"))
+        shifts.sortedWith(compareBy({ it.personId }, { it.date }, { it.startMin ?: 0 })).forEachIndexed { k, sft ->
+            val rw = k + 2
+            val cells = mutableListOf(t(0, rw, personName[sft.personId] ?: "?"), n(1, rw, (sft.date + 25569).toDouble(), 4))
+            placeName(sft.placeId)?.let { cells += t(2, rw, it) }
+            sft.startMin?.let { cells += n(3, rw, it.toDouble(), 7) }
+            sft.endMin?.let { cells += n(4, rw, it.toDouble(), 7) }
+            cells += n(5, rw, sft.pay, 2)
+            rsh += row(rw, *cells.toTypedArray())
+        }
+        sheets += Triple("Turnos", sheet(listOf(22, 13, 28, 12, 12, 14), rsh, true), true)
 
         // ---- Empaquetar ----
         val bos = ByteArrayOutputStream()
